@@ -11,6 +11,8 @@ arguments
     options.Worker (1,1) double {mustBeInteger,mustBePositive} = 1
     options.Workers (1,1) double {mustBeInteger,mustBePositive} = 1
     options.AggregateOnly (1,1) logical = false
+    options.ExportBlindObservations (1,1) logical = false
+    options.BlindObservationsPath (1,1) string = ""
 end
 if options.Worker > options.Workers || (options.AggregateOnly && options.Workers ~= 1)
     error('rppg:InvalidFrozenWorker','Use a worker index within the worker count; aggregate from one worker.');
@@ -41,6 +43,14 @@ if ~isscalar(split) || ~ismember(split,["final","independent"]) ...
     error('rppg:InvalidFrozenTrials','Use one complete final or independent split with unique interval keys.');
 end
 validate_cohort(trials, split, base);
+from_blind = strlength(options.BlindObservationsPath) > 0;
+if (from_blind || options.ExportBlindObservations) && (split ~= "final" || ~options.AggregateOnly ...
+        || (from_blind && options.ExportBlindObservations))
+    error('rppg:InvalidBlindAggregation','Use one blind transfer operation during final aggregation.');
+end
+if options.ExportBlindObservations && any(isfinite(trials.gt_bpm))
+    error('rppg:ReferenceInBlindRun','Keep the Apple Watch references out of a blind video run.');
+end
 if ~isfolder(output_dir)
     mkdir(output_dir);
 end
@@ -56,16 +66,38 @@ end
 if ~isfile(pin_path) || ~strcmp(fileread(pin_path), freeze_json)
     error('rppg:FreezeChanged','Existing output is pinned to a different freeze.');
 end
+if from_blind
+    data = load(options.BlindObservationsPath,'freeze_json','predictions','traces','video_hashes');
+    media = sortrows(trials(:,{'video_id','sha256'}),'video_id');
+    media.sha256 = lower(string(media.sha256));
+    assert(strcmp(data.freeze_json,freeze_json) && isequal(media,data.video_hashes) ...
+        && numel(data.traces) == height(trials) && all(isnan(data.predictions.gt_bpm)), ...
+        'rppg:BlindObservationMismatch','The observation package must match the exact freeze and media hashes.');
+    expected = trials(repelem((1:height(trials))',numel(candidates)),[keys,{'subject_id','distance_m'}]);
+    expected.method = repmat(string({candidates.method})',height(trials),1);
+    expected.candidate = repmat(string({candidates.name})',height(trials),1);
+    fields = expected.Properties.VariableNames;
+    assert(isequal(sortrows(expected),sortrows(data.predictions(:,fields))), ...
+        'rppg:BlindPredictionMismatch','Require exactly one prediction for every registered video and frozen method.');
+    predictions = data.predictions;
+    [~,row] = ismember(predictions(:,keys),trials(:,keys));
+    if ismember('reference_status',trials.Properties.VariableNames)
+        predictions.reference_status = trials.reference_status(row);
+    end
+    evaluated = evaluate_results(predictions,trials(:,[keys,{'gt_bpm'}]),base);
+    report = write_reports(trials,evaluated.predictions,data.traces,freeze,output_dir,split,keys,base);
+    return
+end
 checkpoint_dir = fullfile(output_dir,'checkpoints');
 if ~isfolder(checkpoint_dir)
     mkdir(checkpoint_dir);
 end
 started = tic;
 predictions = table();
-example = [];
 videos = unique(trials.video_id,'stable');
+traces = cell(numel(videos),1);
 roi_fail = ismember('roi_status',trials.Properties.VariableNames);
-record = struct('freeze',freeze_json,'runtime',version,'share_spatial',true);
+record = struct('freeze',freeze_json,'runtime',version,'share_spatial',true,'capture_all_field_traces',true);
 assigned = options.Worker:options.Workers:numel(videos);
 for index = assigned
     local_trials = trials(trials.video_id == videos(index),:);
@@ -91,7 +123,7 @@ for index = assigned
             part = failed_roi_predictions(local_trials, candidates, keys, base);
         else
             part = run_benchmark(local_trials,split,candidates, ...
-                ShareSpatialExtraction=true,TraceFirstA=split == "final" && index == 1, ...
+                ShareSpatialExtraction=true,TraceFirstA=split == "final", ...
                 ValidateNativePts=split == "final");
         end
         key = {record,local_trials,fingerprint};
@@ -100,8 +132,9 @@ for index = assigned
         movefile(temporary,path,'f');
         action = "evaluated";
     end
-    if index == 1 && isfield(part,'trace')
-        example = part.trace;
+    if isfield(part,'trace') && ~isempty(part.trace)
+        traces{index} = part.trace;
+        traces{index}.video_id = videos(index);
     end
     if options.Workers == 1
         predictions = [predictions; part.predictions]; %#ok<AGROW>
@@ -112,7 +145,23 @@ if options.Workers > 1
     report = struct('worker',options.Worker,'workers',options.Workers,'completed_indices',assigned);
     return
 end
-trials_output = removevars(trials,'roi_boxes');
+if options.ExportBlindObservations
+    video_hashes = sortrows(trials(:,{'video_id','sha256'}),'video_id');
+    video_hashes.sha256 = lower(string(video_hashes.sha256));
+    assert(all(strlength(video_hashes.sha256) == 64), 'rppg:MissingFieldHashes', ...
+        'Record verified original file hashes before publishing observations.');
+    temporary = string(tempname(output_dir))+".mat";
+    path = fullfile(output_dir,'field_observations.mat');
+    save(temporary,'freeze_json','predictions','traces','video_hashes');
+    movefile(temporary,path,'f');
+    report = struct('observation_file',path,'attempts',height(predictions));
+    return
+end
+report = write_reports(trials,predictions,traces,freeze,output_dir,split,keys,base);
+end
+
+function report = write_reports(trials,predictions,traces,freeze,output_dir,split,keys,base)
+trials_output = removevars(trials,intersect({'roi_boxes'},trials.Properties.VariableNames));
 writetable(trials_output,fullfile(output_dir,'evaluated_manifest.csv'));
 writetable(predictions(string(predictions.method) == "POS",:), ...
     fullfile(output_dir,'pooled_pos_predictions.csv'));
@@ -122,6 +171,9 @@ writetable(report.d_vs_pos.pairs,fullfile(output_dir,'d_vs_pos_pairs.csv'));
 writetable(report.d_vs_pos.metrics,fullfile(output_dir,'d_vs_pos_metrics.csv'));
 
 if split == "final"
+    example = traces{1};
+    save(fullfile(output_dir,'signal_traces.mat'),'traces');
+    writetable(report.d_vs_pos.subject_metrics,fullfile(output_dir,'d_vs_pos_by_subject_distance.csv'));
     primary.predictions = predictions(string(predictions.method) ~= "POS",:);
     [seen, which] = ismember(primary.predictions(:,keys),trials(:,keys));
     assert(all(seen),'rppg:UnexpectedPrediction','Each prediction must match its manifest interval.');
@@ -275,6 +327,7 @@ pairs.d_abs_error_minus_pos_bpm = NaN(height(pairs),1);
 common = pairs.paired;
 pairs.d_abs_error_minus_pos_bpm(common) = abs(left.error_bpm(common)) - abs(right.error_bpm(common));
 metrics = table();
+subject_metrics = table();
 distances = NaN;
 if ismember('distance_m',pairs.Properties.VariableNames)
     distances = [NaN; unique(pairs.distance_m)];
@@ -286,18 +339,33 @@ for window = 1:height(windows)
         if isfinite(distance)
             rows = rows & pairs.distance_m == distance;
         end
-        shared = rows & pairs.paired;
-        row = table(windows.start_s(window),windows.end_s(window),distance,nnz(rows), ...
-            nnz(rows & pairs.has_reference),nnz(rows & pairs.has_reference & pairs.d_valid), ...
-            nnz(rows & pairs.has_reference & pairs.pos_valid),nnz(shared), ...
-            mean(abs(pairs.d_error_bpm(shared))),mean(abs(pairs.pos_error_bpm(shared))), ...
-            mean(pairs.d_abs_error_minus_pos_bpm(shared)), ...
-            'VariableNames',{'start_s','end_s','distance_m','n_total','n_reference','n_d_usable', ...
-            'n_pos_usable','n_paired','d_mae_bpm','pos_mae_bpm','paired_delta_mae_bpm'});
+        row = pos_metrics(pairs,rows,windows(window,:),distance);
         metrics = [metrics; row]; %#ok<AGROW>
+        if ismember('distance_m',pairs.Properties.VariableNames)
+            for subject = unique(pairs.subject_id(rows))'
+                row = pos_metrics(pairs,rows & pairs.subject_id == subject,windows(window,:),distance);
+                row = addvars(row,subject,'Before','distance_m','NewVariableNames','subject_id');
+                subject_metrics = [subject_metrics; row]; %#ok<AGROW>
+            end
+        end
     end
 end
-result = struct('pairs',pairs,'metrics',metrics);
+result = struct('pairs',pairs,'metrics',metrics,'subject_metrics',subject_metrics);
+end
+
+function row = pos_metrics(pairs,rows,window,distance)
+shared = rows & pairs.paired;
+row = table(window.start_s,window.end_s,distance,nnz(rows), ...
+    nnz(rows & pairs.has_reference),nnz(rows & pairs.has_reference & pairs.d_valid), ...
+    nnz(rows & pairs.has_reference & pairs.pos_valid),nnz(shared), ...
+    mean(abs(pairs.d_error_bpm(shared))),mean(abs(pairs.pos_error_bpm(shared))), ...
+    mean(pairs.d_abs_error_minus_pos_bpm(shared)), ...
+    nnz(rows & pairs.d_valid),nnz(rows & pairs.pos_valid), ...
+    nnz(rows & pairs.d_valid & ~pairs.pos_valid),nnz(rows & ~pairs.d_valid & pairs.pos_valid), ...
+    nnz(rows & ~pairs.d_valid & ~pairs.pos_valid), ...
+    'VariableNames',{'start_s','end_s','distance_m','n_total','n_reference','n_d_usable', ...
+    'n_pos_usable','n_paired','d_mae_bpm','pos_mae_bpm','paired_delta_mae_bpm', ...
+    'n_d_valid','n_pos_valid','n_d_only','n_pos_only','n_neither_valid'});
 end
 
 function [repeat, within] = repeat_metrics(predictions, reference, base)

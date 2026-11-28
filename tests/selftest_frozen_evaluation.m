@@ -90,6 +90,29 @@ assert(isequaln(result.distance_gates,again.distance_gates));
 assert(isequal([previous.datenum],[dir(fullfile(destination,'checkpoints','*.mat')).datenum]));
 fprintf('PASS: frozen manifest, spatial sharing equivalence, B fallback, 216+54 rows, reports and resume.\n');
 
+trials.sha256 = repmat(string(repmat('a',1,64)),height(trials),1);
+video_only = trials;
+video_only.gt_bpm(:) = NaN;
+blind_destination = fullfile(output_root,'synthetic_blind_run');
+run_frozen_evaluation(video_only,freeze_path,blind_destination,Worker=1,Workers=2);
+run_frozen_evaluation(video_only,freeze_path,blind_destination,Worker=2,Workers=2);
+blind = run_frozen_evaluation(video_only,freeze_path,blind_destination,AggregateOnly=true,ExportBlindObservations=true);
+assert(blind.attempts == 270 && ~isfile(fullfile(blind_destination,'final_predictions.csv')));
+joined = run_frozen_evaluation(trials,freeze_path,fullfile(output_root,'synthetic_joined'), ...
+    AggregateOnly=true,BlindObservationsPath=blind.observation_file);
+assert(isequaln(result.distance_gates,joined.distance_gates) ...
+    && isequaln(result.d_vs_pos.metrics,joined.d_vs_pos.metrics) ...
+    && height(joined.d_vs_pos.subject_metrics) == 21);
+trials.sha256(1) = string(repmat('b',1,64));
+try
+    run_frozen_evaluation(trials,freeze_path,fullfile(output_root,'synthetic_wrong_identity'), ...
+        AggregateOnly=true,BlindObservationsPath=blind.observation_file);
+    error('rppg:AcceptedWrongBlindIdentity','The blind join accepted an incorrect original digest.');
+catch failure
+    assert(strcmp(failure.identifier,'rppg:BlindObservationMismatch'));
+end
+fprintf('PASS: blind video processing and local reference join reproduce the direct report.\n');
+
 independent_root = fullfile(output_root,'synthetic-ubfc');
 mkdir(independent_root);
 number = (1:14)';

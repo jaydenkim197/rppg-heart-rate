@@ -20,6 +20,8 @@ result = run_frozen_evaluation(t, freeze_path, output_path);
 
 여러 MATLAB 세션에서 영상 단위로 같은 매니페스트와 출력 위치를 사용해 실행할 수 있다. 각 세션은 `Worker=1,Workers=n`처럼 서로 다른 작업 번호를 전달한다. `Worker=i,Workers=n`은 전체 영상 순서의 `i:n:end`만 계산하고 결과 파일을 합치지 않는다. 모든 작업이 끝나면 `AggregateOnly=true`로 병합한다. 누락 체크포인트가 있으면 이 호출에서 새로 평가하지 않고 중단한다. 인수 없이 다시 실행하면 일치하는 체크포인트를 재사용하고 남은 영상을 처리한다.
 
+원격 영상 처리에서 Apple Watch 기준을 로컬에 보관하려면 54행의 영상 매니페스트에서 `gt_bpm`을 모두 NaN으로 놓고 시각 정렬·건강 기록 필드를 빼낸다. 원격에서 같은 작업 번호로 실행한 뒤 `AggregateOnly=true,ExportBlindObservations=true`로 `field_observations.mat`을 생성한다. 중앙에서 Apple Watch가 정렬된 시험표, 같은 고정 JSON 및 복사한 관측 파일로 `AggregateOnly=true,BlindObservationsPath=…`를 호출한다. 모든 원본 SHA-256과 영상·구간·피험자·거리·방법 조합을 일치시킨 뒤 표와 그래프를 생성한다. 이 병합에서는 영상을 다시 읽지 않는다.
+
 ## 공개 독립 자료
 
 ```matlab
@@ -32,6 +34,6 @@ result = run_frozen_evaluation(t, freeze_path, output_path);
 
 ## 결과
 
-A~D 216행은 별도로 보존한다. pooled POS 대조군 54행, D와 POS의 공통 유효 기준 쌍, 반복별·피험자 내 반복 지표, 신호 그래프를 로컬 폴더에 저장한다. 대표 신호는 사전 정한 첫 영상의 A가 처리한 RGB와 FFT 출력이다. 이동 FFT 길이가 고정된 경우 첫 하위 창의 처리 파형과 FFT를 표시한다. 출력할 처리 파형이 없는 경우 그 사실을 표시한다.
+A~D 216행은 별도로 보존한다. pooled POS 대조군 54행, D와 POS의 공통 유효 기준 쌍 및 성공·실패 비대칭, 반복별·피험자 내 반복 지표, 신호 그래프를 로컬 폴더에 저장한다. `signal_traces.mat`에 영상별 Method A의 RGB·필터링·FFT 진단 배열을 보존한다. 대표 그래프는 사전 정한 첫 영상의 배열을 사용한다. 이동 FFT 길이가 고정된 경우 첫 하위 창의 처리 파형과 FFT를 표시한다. 출력할 처리 파형이 없는 경우 그 사실을 표시한다.
 
 거리별 검출은 예상 개수와 유효 조건을 검사하고, 절대 측정에는 기준 쌍·MAE·10 BPM 조건도 적용한다. 0.5m부터 연속으로 통과한 마지막 거리와 더 먼 곳에서 단독으로 통과한 거리를 각각 기록한다. 안정 촬영만으로 추세 추적 가능 거리를 확정하기는 어렵다.
