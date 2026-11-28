@@ -12,6 +12,7 @@ arguments
     options.ShareSpatialExtraction (1,1) logical = false
     options.TraceFirstA (1,1) logical = false
     options.ValidateNativePts (1,1) logical = false
+    options.PreparedRgb struct = struct([])
 end
 
 required = {'subject_id', 'video_id', 'split', 'video_file', 'start_s', 'end_s', ...
@@ -51,6 +52,12 @@ end
 
 if isempty(candidates) || numel(unique(string({candidates.name}))) ~= numel(candidates)
     error('rppg:InvalidCandidates', 'Nonempty unique candidate names are required.');
+end
+prepared = options.PreparedRgb;
+if ~isempty(prepared) && (split ~= "development" || numel(unique(requested.video_id)) ~= 1 ...
+        || numel(prepared) ~= numel(candidates) || ~all(isfield(prepared, {'rgb','failure'})) ...
+        || options.ValidateNativePts)
+    error('rppg:InvalidPreparedRgb', 'Prepared RGB requires one development video and one observation per candidate.');
 end
 base = config();
 methods = repmat("A", numel(candidates), 1);
@@ -140,7 +147,11 @@ for trial_index = 1:height(requested)
                 extraction_settings.median_filter_size = candidate_settings(share_candidate).median_filter_size;
                 extraction_settings.spatial_sigma_px = candidate_settings(share_candidate).spatial_sigma_px;
             end
-            cached = run_extraction(cache, video_file, trial.roi_boxes{1}, tracking_interval, extraction_settings, pts_file);
+            if isempty(prepared)
+                cached = run_extraction(cache, video_file, trial.roi_boxes{1}, tracking_interval, extraction_settings, pts_file);
+            else
+                cached = prepared(index);
+            end
             if strlength(cached.failure) > 0 && ~isempty(share_candidate) && method ~= "B" ...
                     && ~ismember(cached.failure,["rppg:DecodedPtsMismatch","rppg:UnusablePtsSidecar"])
                 cached = run_extraction(cache, video_file, trial.roi_boxes{1}, tracking_interval, settings, pts_file);

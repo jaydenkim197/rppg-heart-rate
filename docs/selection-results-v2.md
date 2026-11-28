@@ -45,3 +45,17 @@
 | Mean, Gaussian, Bilateral, Wiener | 0.7393 | 11.27 | 24/28 | 21 | 5.43 | 3.1233 |
 
 다섯 후보 모두 최소 조건을 통과했다. 최고점과 나머지의 차이는 0.0023으로 동점 한계 0.02 이내다. 사전 등록 규칙에 따라 기존 Median을 유지할 조건을 충족했다. 이번 작업에서 최종 평가용 A~D 설정은 고정하지 않았다. CSV, 설정, 변경 쌍과 실패 행은 로컬 `results/selection-v1/spatial-tracked/spatial-zero_padding_4/supplementary/`에 있다. 공개 독립 데이터와 자체 촬영 영상은 이번 비교에 사용하지 않았다. [동점 보완 사전 등록](selection-completion-protocol.md)
+
+## 최종 조합 개발 확인
+
+pc14의 MATLAB R2026b Update 1에서 등록한 개발 영상 28개의 주 비교 창을 재채점했다. 보관한 Raw 및 3×3 Median RGB의 영상 ID, 초기 ROI, 추적기, 포화 처리, 분석 시간과 커널을 검사하고 재사용했다. Method A~D와 pooled POS 총 420행을 생성했다. 30초 기준이 있는 피험자는 24명, 기준 변화 쌍은 25명이다. 후보별 실패 행을 유지했다.
+
+| 조합 | 기준 쌍 | MAE (BPM) | 오차 SD RMS (BPM) | ΔBPM MAE (BPM) | 유효률 | ±10 BPM | 변화 쌍 유효률 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| A Green | 23 | 12.83 | 7.65 | 6.38 | 96.4% | 70.8% | 96% |
+| B Median | 23 | 12.83 | 7.46 | 5.99 | 96.4% | 70.8% | 96% |
+| C RGB Sum | 23 | 6.07 | 8.77 | 5.94 | 96.4% | 83.3% | 96% |
+| D ROI POS | 22 | 4.59 | 4.14 | 3.57 | 92.9% | 83.3% | 88% |
+| pooled POS 대조 | 23 | 3.23 | 6.54 | 4.11 | 96.4% | 87.5% | 96% |
+
+최종 A~D 조합과 pooled POS 대조가 개발 수치 기준을 충족했다. Method B는 보완 동점 처리에 따라 3×3 Median으로 확정했다. [조합 검증 코드](../tools/check_development_combination.m)
