@@ -1,11 +1,11 @@
-function output = rppg_main(mode, inputFile, gtBpm)
+function output = rppg_auto(mode, inputFile, gtBpm)
 % RPPG_MAIN  RGB 영상 기반 비접촉 심박 추정 (A/B/C/D + POS).
-% 파일명을 rppg_main.m으로 저장하고 MATLAB Current Folder에 둔다.
-% rppg_main('selftest')                 : 인공 RGB/시간 신호 검증
-% rppg_main                             : 파일 선택, 수동 ROI, 결과 출력
-% rppg_main('single','test.mp4',75)     : GT를 알고 있을 때 (선택)
-% rppg_main('batch','experiments.csv')  : 영상 목록 일괄 평가
-% Image Processing Toolbox 필요. Signal Processing/CV Toolbox 불필요.
+% 파일명을 rppg_auto.m으로 저장하고 MATLAB Current Folder에 둔다.
+% rppg_auto('selftest')                 : 인공 RGB/시간 신호 검증
+% rppg_auto                             : 파일 선택, 자동 ROI, 결과 출력
+% rppg_auto('single','test.mp4',75)     : GT를 알고 있을 때 (선택)
+% rppg_auto('batch','experiments.csv')  : 영상 목록 일괄 평가
+% Image Processing Toolbox와 Computer Vision Toolbox 필요. Signal Processing Toolbox 불필요.
 % 실제 영상/환경에서 검증 전인 개발용 코드 (의료용 아님).
 if nargin < 1 || isempty(mode), mode = 'single'; end
 if nargin < 2, inputFile = ''; end
@@ -16,7 +16,7 @@ if mode == "selftest"
     output = selftest(cfg); return
 end
 assert(mode == "single" || mode == "batch", 'single, batch, selftest 중 선택하세요.');
-need = {'VideoReader','drawrectangle','medfilt2','normxcorr2','imresize','rgb2gray'};
+need = {'VideoReader','vision.CascadeObjectDetector','insertShape','medfilt2','normxcorr2','imresize','rgb2gray'};
 for k=1:numel(need)
     assert(~isempty(which(need{k})), '필요 함수가 없습니다: %s', need{k});
 end
@@ -53,6 +53,7 @@ cfg.minQuality = 0.15;        % 예비 제안: 대역 내 피크 에너지 비�
 cfg.qualityHalfWidth = 0.10;  % Hz, 피크 주변 에너지 범위
 cfg.order = 2;               % FFT 영역 Butterworth 형태 응답 차수
 cfg.posWindow = 1.6;         % 초, POS 이동창
+cfg.previewDir = fullfile(pwd,'rppg_results_auto','roi_previews');
 cfg.track = true;            % false: 고정 ROI 예비 실험만
 cfg.trackMinCorr = 0.65;      % 예비 제안: 템플릿 상관계수
 cfg.methods = ["A";"B";"C";"D";"POS";"POS_equal"];
@@ -101,32 +102,28 @@ v.CurrentTime = startS;
 assert(hasFrame(v),'영상에 분석할 프레임이 없습니다.');
 firstTime=v.CurrentTime; first=readFrame(v);
 [H,W,channels]=size(first); assert(channels==3,'RGB 영상이 필요합니다.');
-% ROI 선택 좌표를 영상별로 저장하여 동일 영상에서 다시 사용한다.
+% 첫 프레임에서 얼굴과 세 ROI를 자동 지정한다. 수동 ROI 파일은 사용하지 않는다.
 selectionSeconds=0;
-sidecar = sprintf('%s.roi_%0.3f.mat',file,startS);
-if isfile(sidecar)
-    s=load(sidecar,'rects','frameSize');
-    assert(isequal(s.frameSize,[H W]),'저장 ROI와 영상 크기가 다릅니다. ROI 파일을 삭제하고 재선택하세요.');
-    rects=s.rects;
-else
-    selectionTimer=tic;
-    fig=figure('Name','ROI 선택: 이마, 왼쪽 볼, 오른쪽 볼');
-    imshow(first); hold on; rects=zeros(3,4);
-    names={'이마','왼쪽 볼','오른쪽 볼'};
-    colors={'y','g','c'};
-    for j=1:3
-        title(sprintf('%s 피부만 사각형으로 선택하고 더블클릭',names{j}));
-        h=drawrectangle('Color',colors{j}); wait(h);
-        p=round(h.Position);
-        x1=max(1,p(1)); y1=max(1,p(2));
-        x2=min(W,p(1)+p(3)-1); y2=min(H,p(2)+p(4)-1);
-        rects(j,:)=[x1 y1 x2-x1+1 y2-y1+1];
-    end
-    close(fig); selectionSeconds=toc(selectionTimer); frameSize=[H W];
-    checkRects(rects,H,W);
-    save(sidecar,'rects','frameSize');
+face = autoFace(first);
+assert(~isempty(face),'자동 얼굴 검출 실패 (첫 프레임)');
+% 얼굴 박스 내부의 상대적 위치. 모든 영상 및 A~D에 같은 규칙 적용.
+relative = [0.28 0.19 0.44 0.12; 0.15 0.55 0.22 0.17; 0.63 0.55 0.22 0.17];
+rects = zeros(3,4);
+for j=1:3
+    x1=max(1,round(face(1)+relative(j,1)*face(3)));
+    y1=max(1,round(face(2)+relative(j,2)*face(4)));
+    x2=min(W,round(face(1)+(relative(j,1)+relative(j,3))*face(3))-1);
+    y2=min(H,round(face(2)+(relative(j,2)+relative(j,4))*face(4))-1);
+    rects(j,:)=[x1 y1 x2-x1+1 y2-y1+1];
 end
 checkRects(rects,H,W);
+% 검출/피부 위치 사후 검토용 이미지. 분석 영상 자체는 원본 픽셀 사용.
+if ~isfolder(cfg.previewDir), mkdir(cfg.previewDir); end
+[~,base,~]=fileparts(file);
+preview=insertShape(first,'Rectangle',face,'Color','white','LineWidth',4);
+preview=insertShape(preview,'Rectangle',rects,'Color',{'yellow','green','cyan'},'LineWidth',3);
+imwrite(preview,fullfile(cfg.previewDir,sprintf('%s_%0.3f.png',base,startS)));
+fprintf('  Auto face: %d x %d px; ROI sizes: %s\n',face(3),face(4),mat2str(rects(:,3:4)));
 % 같은 얼굴 피부 위치를 유지하기 위한 경량 정규화 상관 추적.
 % 원본 얼굴 패치의 평행이동만 추정한다. 회전/스케일 대응은 제한됨.
 if cfg.track, tracker=initTracker(first,rects); else, tracker=[]; end
@@ -177,6 +174,61 @@ end
 assert(n>1,'분석할 프레임이 부족합니다.');
 raw=raw(1:n,:,:); med=med(1:n,:,:); counts=counts(1:n,:);
 positions=positions(1:n,:,:); t=t(1:n); valid=valid(1:n);
+end
+
+function face=autoFace(frame)
+% 전역 검색 실패 시 원본 해상도를 보존한 겹치는 타일 검색.
+[H,W,~]=size(frame); gray=rgb2gray(frame);
+face=[];
+scale=min(1,1400/max(H,W));
+g=imresize(gray,scale);
+boxes=faceBoxes(g);
+if ~isempty(boxes)
+    boxes(:,1:2)=(boxes(:,1:2)-1)/scale+1;
+    boxes(:,3:4)=boxes(:,3:4)/scale;
+    face=chooseBox(boxes,H,W);
+    if ~isempty(face), return; end
+end
+for grid=[2 3]
+    candidates=zeros(0,4);
+    for iy=0:grid-1
+        for ix=0:grid-1
+            x1=max(1,floor((ix-.2)*W/grid)+1); x2=min(W,ceil((ix+1.2)*W/grid));
+            y1=max(1,floor((iy-.2)*H/grid)+1); y2=min(H,ceil((iy+1.2)*H/grid));
+            tile=gray(y1:y2,x1:x2);
+            sc=min(1,1400/max(size(tile)));
+            b=faceBoxes(imresize(tile,sc));
+            if isempty(b), continue; end
+            b(:,1)=(b(:,1)-1)/sc+x1; b(:,2)=(b(:,2)-1)/sc+y1;
+            b(:,3:4)=b(:,3:4)/sc;
+            candidates=[candidates;b]; %#ok<AGROW>
+        end
+    end
+    face=chooseBox(candidates,H,W);
+    if ~isempty(face), return; end
+end
+end
+
+function b=faceBoxes(g)
+d=vision.CascadeObjectDetector('FrontalFaceCART');
+d.MergeThreshold=4;
+b=double(step(d,g));
+release(d);
+end
+
+function b=chooseBox(boxes,H,W)
+b=[];
+if isempty(boxes), return; end
+boxes=round(boxes);
+keep=boxes(:,3)>=28 & boxes(:,4)>=28 & boxes(:,1)>=1 & boxes(:,2)>=1 & ...
+    boxes(:,1)+boxes(:,3)-1<=W & boxes(:,2)+boxes(:,4)-1<=H;
+boxes=boxes(keep,:);
+if isempty(boxes), return; end
+% 실험은 중앙의 단일 피험자를 전제로 한다.
+cx=(boxes(:,1)+boxes(:,3)/2-W/2)/W;
+cy=(boxes(:,2)+boxes(:,4)/2-H/2)/H;
+score=log(boxes(:,3).*boxes(:,4))-8*(cx.^2+cy.^2);
+[~,i]=max(score); b=boxes(i,:);
 end
 
 function checkRects(r,H,W)
@@ -377,7 +429,8 @@ G.video_id=string(G.video_id); assert(numel(unique(G.video_id))==height(G),'vide
 G.start_s=str2double(string(G.start_s)); G.end_s=str2double(string(G.end_s));
 G.gt_bpm=str2double(string(G.gt_bpm)); G.distance_m=str2double(string(G.distance_m));
 folder=fileparts(csv); if isempty(folder), folder=pwd; end
-outDir=fullfile(folder,'rppg_results'); if ~isfolder(outDir),mkdir(outDir); end
+outDir=fullfile(folder,'rppg_results_auto'); if ~isfolder(outDir),mkdir(outDir); end
+cfg.previewDir=fullfile(outDir,'roi_previews');
 T=table();
 for i=1:height(G)
     fprintf('\n[%d/%d] %s\n',i,height(G),G.video_id(i));
