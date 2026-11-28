@@ -7,6 +7,20 @@
 - `field_gates`의 `expected_trials`는 거리별 전체 9회다. `min_valid`와 `min_paired`는 각 8회이고, `max_mae_bpm`은 15, `min_within_10_pct`는 50이다. 유효 추정률은 전체 시도에서 산출하며 10 BPM 이내 비율의 분모는 기준값이 있는 전체 시도다.
 - `independent_min_reference_subjects`, `independent_min_reference_trend_pairs`, `independent_min_paired`는 독립 배치용 최소 수다. 연속 15초 창의 동일 방법 추정과 [등록 지표](selection-preregistration.md)를 적용한다. 통과 여부를 방법별로 보고한다.
 
+## v1 실행 고정
+
+[고정 JSON](../configs/frozen-evaluation-v1.json)의 구현은 `2b0c96d5bff43f12ed14bc1803cc765d6bced063`이며 원격 추정 환경은 pc14의 MATLAB R2026b Update 1, `26.2.0.3433840`이다. [최종 개발 조합 비교](selection-results-v2.md#최종-조합-개발-확인)의 28명 결과에 따라 고정했다.
+
+| 방법 | 최종 신호 구성 |
+|---|---|
+| A | 유효 피부 ROI 픽셀 수를 사용해 결합한 Raw Green |
+| B | 같은 ROI의 3×3 Median RGB에서 결합한 Green |
+| C | 결합 RGB의 `G/(R+G+B)` |
+| D | ROI별 1.6초 POS, Relative Peaks SQI 0.15 이상을 사용한 Weighted Fusion |
+| pooled POS | 동일 Raw ROI를 먼저 결합해 1.6초 POS를 적용하는 대조 |
+
+공통 처리에는 첫 표시 프레임의 원래 크기 Cascade 최대 면적 검출과 3개 ROI, KLT+NCC 재검출, Raw 포화 정책, 2차 Butterworth 0.7–3.0 Hz, 전체 분석 창, Hamming, 4배 Zero Padding과 최대 스펙트럼 빈을 적용한다. NCC 최소 상관은 0.65, KLT 특징점 범위는 4~80개, 최대 양방향 오차는 2픽셀이다. 공통 최소 분석 길이는 5초, 최대 간격 비율은 1.5, 최소 대역 에너지 비율은 0.001, Butterworth 반사는 3초다. 방법별 재사용 과정과 기본 임계값은 동일 커밋의 [설정과 구현](../matlab/config.m)에서 확인할 수 있다.
+
 ## 현장 자료
 
 ```matlab
