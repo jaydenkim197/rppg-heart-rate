@@ -40,6 +40,30 @@ result = run_frozen_evaluation(t, freeze_path, output_path);
 
 `tools/run_frozen_cohort.m`은 동일한 절차에 `prepare`, `worker`, `aggregate`, `join` 진입점을 제공한다. 전용 실행 폴더의 `trials.csv`, `videos/`, 현장의 `media.csv` 또는 독립의 `registered_splits.csv`를 입력으로 사용한다. 작업자는 값이 고정된 `Worker`와 `Workers`를 사용하고, 재실행에는 같은 폴더와 고정 JSON을 전달한다. `field_decode_audit.csv`는 영상별 프레임 수, 60초 이후 첫 경계 PTS, 표시 크기와 원본 PTS 차이를 기록한다.
 
+### pc14 실행과 중앙 집계 재현
+
+pc14와 중앙 작업공간에서 저장소의 루트로 이동해 `matlab`과 `tools`를 MATLAB 경로에 추가한다. `runRoot`는 영상과 블라인드 매니페스트를 준비한 pc14 실행 폴더의 절대 경로다. `freezePath`는 저장소의 고정 JSON을 지정한다. pc14의 환경 및 영상 배치 조건은 [원격 실행 기록](remote-execution.md)을 따른다.
+
+```matlab
+addpath('matlab','tools');
+freezePath = string(fullfile(pwd,'configs','frozen-evaluation-v1.json'));
+run_frozen_cohort("prepare","final",freezePath,runRoot);
+% 각 세션에 1, 2, 3 중 서로 다른 workerIndex를 지정한다.
+run_frozen_cohort("worker","final",freezePath,runRoot,Worker=workerIndex,Workers=3);
+% 세 세션이 성공적으로 종료된 뒤 한 번 실행한다.
+run_frozen_cohort("aggregate","final",freezePath,runRoot);
+```
+
+중단된 세션은 동일 경로와 작업 번호로 `worker`를 재실행한다. 일치하는 체크포인트를 건너뛰고 영상별 파일을 이어 작성한다. `aggregate`는 각 영상의 기록과 270개 시도, 고정 설정 및 원본 PTS를 검증한다. 독립 배치는 같은 `prepare`, `worker`, `aggregate` 호출에서 `"independent"`와 독립 실행 폴더를 사용한다.
+
+중앙의 `localRoot`에는 Apple Watch 기준이 들어 있는 `trials.csv`와 원본 SHA-256, PTS 표 경로, 표시 크기를 가진 `media.csv`를 둔다. `remotePin`은 회수한 `freeze.json`이며 저장소에 등록된 내용과 비교한다. 원격 ZIP 해시를 확인한 뒤 관측 파일 `observations`의 절대 경로를 지정한다.
+
+```matlab
+run_frozen_cohort("join","final",remotePin,localRoot,ObservationPath=observations);
+```
+
+중앙 집계의 입력은 이미 추출된 신호와 60초 기준값이다. 최종 표와 그래프는 `localRoot/output/`에 놓고 개별 시도와 파형을 로컬에 보관한다.
+
 ## 공개 독립 자료
 
 ```matlab
