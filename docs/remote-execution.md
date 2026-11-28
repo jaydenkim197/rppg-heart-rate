@@ -32,3 +32,16 @@
 - 자체 촬영 데이터는 동의 범위가 확인된 두 지정 계정에서 처리할 수 있다. 이번 환경 검증 단계의 원격 자료는 합성 영상과 공개 개발 메타데이터·관측값이었다. 자체 영상 54개, 기준 BPM, Apple Health 전체 ZIP은 원격으로 전송하지 않았다. 기준 BPM은 이후에도 중앙에서 결합한다. 공개 독립 검증과 자체 평가는 최종 설정 고정 전에는 시작하지 않는다.
 
 중앙의 실험 입력과 환경 로그는 `results/remote-execution/`에 있다. [공간 필터 기존 재생 절차](../results/README.md#추적-설정을-적용한-공간-필터-재실행) · [직전 기술 선정 기록](selection-results-v2.md)
+
+## 2026-11-29 pc14 R2026b 실행 확인
+
+pc14에 MATLAB R2026b Update 1(26.2.0.3433840)과 필요한 Toolbox 네 종을 설치했다. 사용자 인증 후 기존 SSH 계정에서 `matlab -batch`를 실행해 릴리스와 배치 모드를 확인했고, 종료 코드는 0이었다.
+
+| Toolbox | 확인한 동작 |
+|---|---|
+| Image Processing | `medfilt2`가 중앙 이상 픽셀을 제거했고 `imbilatfilt`가 상수 영상을 보존했다. |
+| Computer Vision | `vision.PointTracker`가 이동시킨 점 3/3개를 추적했다. 최대 오차는 0.001픽셀이었다. `vision.CascadeObjectDetector`도 호출했다. |
+| Signal Processing | `butter`와 `filtfilt`를 적용했을 때 1.25 Hz 이득은 0.999, 9 Hz 이득은 0.004였다. |
+| Parallel Computing | `parpool('Processes',2)`로 로컬 작업자 2개를 열고 `parfeval`로 계산한 결과 45를 회수했다. |
+
+이 결과는 pc14의 배치 실행과 Toolbox 동작 검증이며, 현재 단계의 영상 디코딩·개발 영상 동등성·실험 재개는 별도 검증 대상이다. pc12 상태는 위 초기 기록을 따른다. 실행 로그는 로컬 `results/remote-execution/pc14-r2026b-toolbox-verification.log`에 보관했다.
