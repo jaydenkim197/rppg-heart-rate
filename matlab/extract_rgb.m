@@ -2,7 +2,14 @@ function rgb_data = extract_rgb(video_file, settings)
 %EXTRACT_RGB Read RGB means and timestamps for three skin rectangles.
 % Coordinates are one-based integer [x, y, width, height] in video pixels.
 
-video = VideoReader(video_file);
+use_native_pts = isfield(settings,'field_video');
+if use_native_pts
+    source = settings.field_video;
+    video = FieldPtsReader(video_file,source.decoder,source.pts_s,source.display_size);
+    close_video = onCleanup(@() delete(video)); %#ok<NASGU>
+else
+    video = VideoReader(video_file);
+end
 interval = settings.analysis_interval_s;
 if isempty(interval)
     interval = [0, min(video.Duration, settings.recommended_duration_s)];
@@ -11,7 +18,11 @@ validateattributes(interval, {'numeric'}, {'real', 'finite', 'vector', 'numel', 
 if interval(1) < 0 || interval(2) <= interval(1) || interval(2) > video.Duration + 1e-6
     error('rppg:InvalidInterval', 'Analysis interval must be inside the video.');
 end
-video.CurrentTime = interval(1);
+if use_native_pts
+    assert(interval(1) == 0, 'rppg:InvalidFieldWindow','Native field decoding starts at the first displayed frame.');
+else
+    video.CurrentTime = interval(1);
+end
 if ~hasFrame(video) || video.CurrentTime >= interval(2)
     error('rppg:NoVideoFrames', 'No frames in the analysis interval.');
 end
@@ -202,6 +213,11 @@ end
 if count == 0
     error('rppg:NoVideoFrames', 'No frames in the analysis interval.');
 end
+if use_native_pts
+    assert(count == numel(source.pts_s)-1, 'rppg:DecodedPtsMismatch','Unexpected native analysis frame count.');
+    readFrame(video);  % Verify the first excluded presentation frame as well.
+    pts_verification = video.finish();
+end
 
 rows = 1:count;
 if use_filtered
@@ -218,6 +234,9 @@ rgb_data = struct('time_s', time_s(rows), 'raw_rgb', raw_rgb(rows, :, :), ...
     'saturation_fraction', saturation_fraction(rows, :), ...
     'tracking_confidence', tracking_confidence(rows), 'reacquired', reacquired(rows), ...
     'interval_s', interval);
+if use_native_pts
+    rgb_data.pts_verification_s = pts_verification;
+end
 end
 
 function tracker = start_camshift(frame, rects)

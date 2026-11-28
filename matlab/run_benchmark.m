@@ -12,6 +12,7 @@ arguments
     options.ShareSpatialExtraction (1,1) logical = false
     options.TraceFirstA (1,1) logical = false
     options.ValidateNativePts (1,1) logical = false
+    options.FieldDecoder (1,1) struct = struct()
     options.PreparedRgb struct = struct([])
 end
 
@@ -27,6 +28,9 @@ split = string(split);
 if ~isscalar(split) || ~ismember(split, ["development", "independent", "final"]) ...
         || any(~ismember(trials.split, ["development", "independent", "final"]))
     error('rppg:InvalidSplit', 'Use development, independent, or final.');
+end
+if ~isempty(fieldnames(options.FieldDecoder)) && (split ~= "final" || ~options.ValidateNativePts)
+    error('rppg:InvalidFieldDecoderContext','Use the pinned decoder only for native field windows.');
 end
 if any(ismissing(trials.subject_id) | strlength(strtrim(trials.subject_id)) == 0)
     error('rppg:MissingSubject', 'A subject label is required to validate the split.');
@@ -120,12 +124,16 @@ for trial_index = 1:height(requested)
     end
     video_file = string(trial.video_file(1));
     pts_file = "";
+    display_size = [];
     if options.ValidateNativePts
         if ~ismember('frame_pts_csv',trial.Properties.VariableNames) ...
                 || ismissing(trial.frame_pts_csv) || strlength(trial.frame_pts_csv) == 0
             error('rppg:MissingFrozenPts','Use the native MOV PTS sidecar for every final video.');
         end
         pts_file = string(trial.frame_pts_csv);
+        if ~isempty(fieldnames(options.FieldDecoder))
+            display_size = [trial.display_height,trial.display_width];
+        end
     end
     if video_file ~= previous_video
         cache = containers.Map('KeyType','char','ValueType','any');
@@ -148,13 +156,15 @@ for trial_index = 1:height(requested)
                 extraction_settings.spatial_sigma_px = candidate_settings(share_candidate).spatial_sigma_px;
             end
             if isempty(prepared)
-                cached = run_extraction(cache, video_file, trial.roi_boxes{1}, tracking_interval, extraction_settings, pts_file);
+                cached = run_extraction(cache, video_file, trial.roi_boxes{1}, tracking_interval, extraction_settings, ...
+                    pts_file, options.FieldDecoder, display_size);
             else
                 cached = prepared(index);
             end
             if strlength(cached.failure) > 0 && ~isempty(share_candidate) && method ~= "B" ...
                     && ~ismember(cached.failure,["rppg:DecodedPtsMismatch","rppg:UnusablePtsSidecar"])
-                cached = run_extraction(cache, video_file, trial.roi_boxes{1}, tracking_interval, settings, pts_file);
+                cached = run_extraction(cache, video_file, trial.roi_boxes{1}, tracking_interval, settings, ...
+                    pts_file, options.FieldDecoder, display_size);
             end
             failure = cached.failure;
             if strlength(failure) == 0
@@ -226,7 +236,7 @@ for index = other
 end
 end
 
-function cached = run_extraction(cache, video_file, boxes, interval, settings, pts_file)
+function cached = run_extraction(cache, video_file, boxes, interval, settings, pts_file, decoder, display_size)
 key = jsonencode({settings.roi_tracker, settings.ncc_min_corr, settings.camshift_min_score, ...
     settings.klt_min_points, settings.klt_max_points, settings.klt_max_error_px, ...
     settings.saturation_mode, settings.spatial_filter, settings.median_filter_size, ...
@@ -237,7 +247,11 @@ if ~isKey(cache, key)
     cached = struct('rgb', [], 'failure', "");
     try
         if strlength(pts_file) > 0
-            expected = read_native_pts(pts_file,interval);
+            [expected,boundary] = read_native_pts(pts_file,interval);
+            if ~isempty(fieldnames(decoder))
+                settings.field_video = struct('decoder',decoder,'pts_s',[expected;boundary], ...
+                    'display_size',display_size);
+            end
         end
         cached.rgb = extract_rgb(video_file, settings);
         if strlength(pts_file) > 0 && (numel(cached.rgb.time_s) ~= numel(expected) ...
@@ -255,18 +269,6 @@ if ~isKey(cache, key)
 else
     cached = cache(key);
 end
-end
-
-function expected = read_native_pts(path,interval)
-try
-    data = readtable(path,'Delimiter',',');
-    pts = data.pts_s;
-    assert(numel(pts) >= 2 && all(isfinite(pts)) && pts(1) == 0 && all(diff(pts) > 0) ...
-        && pts(end) >= interval(2) && isequal(data.frame_index,(1:height(data))'));
-catch
-    error('rppg:UnusablePtsSidecar','The native frame presentation table is incomplete or invalid.');
-end
-expected = pts(pts >= interval(1) & pts < interval(2));
 end
 
 function yes = is_research_control(candidate)

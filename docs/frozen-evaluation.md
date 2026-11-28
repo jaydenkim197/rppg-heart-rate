@@ -16,11 +16,15 @@ t = prepare_frozen_trials(aligned_path, "final", freeze_path, ...
 result = run_frozen_evaluation(t, freeze_path, output_path);
 ```
 
-`aligned_path`는 `prepare_field_reference`로 작성한 `experiments_aligned.csv`다. 원본의 내장 PTS와 표시 크기는 `MetadataCsv`로 연결한다. 상대 영상 경로의 기준 디렉터리는 각 매니페스트 위치이고, 공통 루트의 상대 경로를 쓴 경우 `VideoRoot`를 전달한다. 수동 초기화 동결에는 `RoiCsv`를 추가한다. 자체 54편은 각 60초 창의 프레임 시각을 원본 PTS와 1 μs 이내에서 비교하며, 프레임 수 또는 시각 불일치는 실패로 남긴다.
+`aligned_path`는 `prepare_field_reference`로 작성한 `experiments_aligned.csv`다. 원본의 내장 PTS와 표시 크기는 `MetadataCsv`로 연결한다. 상대 영상 경로의 기준 디렉터리는 각 매니페스트 위치이고, 공통 루트의 상대 경로를 쓴 경우 `VideoRoot`를 전달한다. 수동 초기화 동결에는 `RoiCsv`를 추가한다.
+
+고정 JSON의 `field_decoder`는 원본 표시 방향을 적용한 RGB24를 FFmpeg에서 MATLAB에 직접 전달한다. `RPPG_FIELD_FFMPEG`에 SHA-256이 일치하는 실행 파일의 경로를 지정한다. FFmpeg의 비디오 스트림만 읽고, 표시 타임스탬프를 보존하며, 분석에 포함하지 않는 첫 경계 프레임까지 검증한다. 출력 프레임 번호·표시 크기·정수 PTS와 시간 단위를 추출해 원본 PTS 표와 1 μs 이내로 대조한다. 신호 처리에는 원본 PTS의 `[0,60)`을 사용한다. 초기 ROI 검출도 같은 디코더의 첫 표시 프레임을 사용한다. 순서나 시각이 일치하지 않으면 포착된 성능 실패와 구분해 평가를 중단한다. ROI 초기화 등으로 추정이 먼저 끝난 영상도 디코딩만 별도로 검증한다. [FFmpeg 입력·시각 보존 옵션](https://ffmpeg.org/ffmpeg.html)
 
 여러 MATLAB 세션에서 영상 단위로 같은 매니페스트와 출력 위치를 사용해 실행할 수 있다. 각 세션은 `Worker=1,Workers=n`처럼 서로 다른 작업 번호를 전달한다. `Worker=i,Workers=n`은 전체 영상 순서의 `i:n:end`만 계산하고 결과 파일을 합치지 않는다. 모든 작업이 끝나면 `AggregateOnly=true`로 병합한다. 누락 체크포인트가 있으면 이 호출에서 새로 평가하지 않고 중단한다. 인수 없이 다시 실행하면 일치하는 체크포인트를 재사용하고 남은 영상을 처리한다.
 
 원격 영상 처리에서 Apple Watch 기준을 로컬에 보관하려면 54행의 영상 매니페스트에서 `gt_bpm`을 모두 NaN으로 놓고 시각 정렬·건강 기록 필드를 빼낸다. 원격에서 같은 작업 번호로 실행한 뒤 `AggregateOnly=true,ExportBlindObservations=true`로 `field_observations.mat`을 생성한다. 중앙에서 Apple Watch가 정렬된 시험표, 같은 고정 JSON 및 복사한 관측 파일로 `AggregateOnly=true,BlindObservationsPath=…`를 호출한다. 모든 원본 SHA-256과 영상·구간·피험자·거리·방법 조합을 일치시킨 뒤 표와 그래프를 생성한다. 이 병합에서는 영상을 다시 읽지 않는다.
+
+`tools/run_frozen_cohort.m`은 동일한 절차에 `prepare`, `worker`, `aggregate`, `join` 진입점을 제공한다. 전용 실행 폴더의 `trials.csv`, `videos/`, 현장의 `media.csv` 또는 독립의 `registered_splits.csv`를 입력으로 사용한다. 작업자는 값이 고정된 `Worker`와 `Workers`를 사용하고, 재실행에는 같은 폴더와 고정 JSON을 전달한다. `field_decode_audit.csv`는 영상별 프레임 수, 60초 이후 첫 경계 PTS, 표시 크기와 원본 PTS 차이를 기록한다.
 
 ## 공개 독립 자료
 

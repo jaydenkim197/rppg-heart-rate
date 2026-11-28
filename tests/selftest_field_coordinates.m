@@ -24,6 +24,13 @@ encode = sprintf('"%s" -y -hide_banner -loglevel error -f rawvideo -pix_fmt rgb2
 [status, diagnostic] = system(encode);
 assert(status == 0, 'field:FixtureEncodeError', 'Synthetic encode failed: %s', diagnostic);
 coded_rgb = first_frame(plain_path);
+stream_decoder = struct('path',ffmpegPath,'acceleration',"none");
+timeline = (0:3)'/30;
+base_stream = FieldPtsReader(plain_path,stream_decoder,timeline,[64 96]);
+base_frame = readFrame(base_stream);
+for index = 2:numel(timeline), readFrame(base_stream); end
+assert(base_stream.finish() <= 1e-6);
+delete(base_stream);
 for angle = [90, -90]
     rotate = sprintf('"%s" -y -hide_banner -loglevel error -display_rotation:v:0 %d -i "%s" -map 0:v:0 -c:v copy "%s"', ...
         ffmpegPath, angle, plain_path, rotated_path);
@@ -34,6 +41,12 @@ for angle = [90, -90]
     assert(isequal(size(coded_rgb), [64,96,3]) && isequal(size(display_rgb), [96,64,3]));
     assert(isequal(rot90(coded_rgb, angle/90), display_rgb), 'field:FixtureOrientationMismatch', ...
         'The backend did not apply the MOV metadata rotation to the decoded pixels.');
+    stream = FieldPtsReader(rotated_path,stream_decoder,timeline,[96 64]);
+    assert(isequal(rot90(base_frame,angle/90),readFrame(stream)), ...
+        'field:StreamOrientationMismatch','The frozen field decoder changed display coordinates.');
+    for index = 2:numel(timeline), readFrame(stream); end
+    assert(stream.finish() <= 1e-6);
+    delete(stream);
 
     settings = config();
     settings.analysis_interval_s = [0,0.095];
@@ -59,6 +72,17 @@ for angle = [90, -90]
             'Expected the display-space ROI bounds error.');
     end
 end
+wrong = timeline;
+wrong(2) = wrong(2) + 0.00001;
+stream = FieldPtsReader(rotated_path,stream_decoder,wrong,[96 64]);
+for index = 1:numel(wrong), readFrame(stream); end
+try
+    stream.finish();
+    error('field:AcceptedWrongNativePts','The pinned field decoder accepted a corrupt presentation timestamp.');
+catch failure
+    assert(strcmp(failure.identifier,'rppg:DecodedPtsMismatch'));
+end
+delete(stream);
 disp('PASS: HEVC MOV metadata rotation, display-space ROI values/bounds, and [0,0.095) frame time.')
 end
 

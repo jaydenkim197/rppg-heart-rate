@@ -1,4 +1,4 @@
-function selftest_frozen_evaluation(output_root)
+function selftest_frozen_evaluation(output_root, ffmpeg_path)
 %SELFTEST_FROZEN_EVALUATION Exercise freeze pinning and checkpoint coverage synthetically.
 if nargin < 1
     settings = config();
@@ -112,6 +112,30 @@ catch failure
     assert(strcmp(failure.identifier,'rppg:BlindObservationMismatch'));
 end
 fprintf('PASS: blind video processing and local reference join reproduce the direct report.\n');
+
+if nargin >= 2
+    stream = System.IO.File.OpenRead(char(ffmpeg_path));
+    close_stream = onCleanup(@() stream.Dispose()); %#ok<NASGU>
+    hasher = System.Security.Cryptography.SHA256.Create();
+    close_hasher = onCleanup(@() hasher.Dispose()); %#ok<NASGU>
+    digest = lower(reshape(dec2hex(uint8(hasher.ComputeHash(stream)),2)',1,[]));
+    original_decoder = getenv('RPPG_FIELD_FFMPEG');
+    restore_decoder = onCleanup(@() setenv('RPPG_FIELD_FFMPEG',original_decoder)); %#ok<NASGU>
+    setenv('RPPG_FIELD_FFMPEG',ffmpeg_path);
+    fixture_pin = freeze;
+    fixture_pin.field_decoder = struct('name',"ffmpeg_native_pts_rgb24",'acceleration',"none",'sha256',digest);
+    fixture_pin_path = fullfile(output_root,'synthetic_pts_freeze.json');
+    writelines(jsonencode(fixture_pin),fixture_pin_path);
+    trials.display_width = repmat(48,height(trials),1);
+    trials.display_height = repmat(40,height(trials),1);
+    field_mode = fullfile(output_root,'synthetic_pts_worker');
+    run_frozen_evaluation(trials,fixture_pin_path,field_mode,Worker=1,Workers=54);
+    published = load(fullfile(field_mode,'checkpoints','001.mat'),'part');
+    audit = published.part.frame_check;
+    assert(audit.n_frames == 900 && audit.excluded_boundary_s == 60 ...
+        && audit.max_presentation_delta_s <= 1e-6 && audit.verification_route == "analysis_decode");
+    fprintf('PASS: pinned field decoder, native analysis timestamps and the excluded boundary in a frozen checkpoint.\n');
+end
 
 independent_root = fullfile(output_root,'synthetic-ubfc');
 mkdir(independent_root);

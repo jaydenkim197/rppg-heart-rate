@@ -29,7 +29,8 @@ base = config();
 files = {'config','extract_rgb','apply_method','estimate_hr','run_benchmark', ...
     'score_selection_stage','selection_plan','evaluate_results','prepare_frozen_trials', ...
     'run_frozen_evaluation','write_final_report', ...
-    'build_ubfc_reference_table','validate_ubfc_reference','estimate_ubfc_reference'};
+    'build_ubfc_reference_table','validate_ubfc_reference','estimate_ubfc_reference', ...
+    'FieldPtsReader','frozen_field_decoder','read_native_pts'};
 assert_frozen_sources(base.root_dir, freeze.code_commit, files);
 candidates = load_candidates(freeze.candidates, base);
 trials.split = string(trials.split);
@@ -67,7 +68,7 @@ if ~isfile(pin_path) || ~strcmp(fileread(pin_path), freeze_json)
     error('rppg:FreezeChanged','Existing output is pinned to a different freeze.');
 end
 if from_blind
-    data = load(options.BlindObservationsPath,'freeze_json','predictions','traces','video_hashes');
+    data = load(options.BlindObservationsPath,'freeze_json','predictions','traces','video_hashes','frame_checks');
     media = sortrows(trials(:,{'video_id','sha256'}),'video_id');
     media.sha256 = lower(string(media.sha256));
     assert(strcmp(data.freeze_json,freeze_json) && isequal(media,data.video_hashes) ...
@@ -84,9 +85,19 @@ if from_blind
     if ismember('reference_status',trials.Properties.VariableNames)
         predictions.reference_status = trials.reference_status(row);
     end
+    if isfield(freeze,'field_decoder')
+        verify_field_audit(data.frame_checks,trials);
+    end
     evaluated = evaluate_results(predictions,trials(:,[keys,{'gt_bpm'}]),base);
     report = write_reports(trials,evaluated.predictions,data.traces,freeze,output_dir,split,keys,base);
+    if isfield(freeze,'field_decoder')
+        writetable(data.frame_checks,fullfile(output_dir,'field_decode_audit.csv'));
+    end
     return
+end
+field_decoder = struct();
+if split == "final" && ~options.AggregateOnly
+    field_decoder = frozen_field_decoder(freeze);
 end
 checkpoint_dir = fullfile(output_dir,'checkpoints');
 if ~isfolder(checkpoint_dir)
@@ -94,10 +105,12 @@ if ~isfolder(checkpoint_dir)
 end
 started = tic;
 predictions = table();
+frame_checks = table();
 videos = unique(trials.video_id,'stable');
 traces = cell(numel(videos),1);
 roi_fail = ismember('roi_status',trials.Properties.VariableNames);
 record = struct('freeze',freeze_json,'runtime',version,'share_spatial',true,'capture_all_field_traces',true);
+needs_field_audit = split == "final" && isfield(freeze,'field_decoder');
 assigned = options.Worker:options.Workers:numel(videos);
 for index = assigned
     local_trials = trials(trials.video_id == videos(index),:);
@@ -113,7 +126,8 @@ for index = assigned
     end
     if isfield(cached,'key') && isfield(cached,'part') ...
             && isequaln(cached.key,{record,local_trials,fingerprint}) ...
-            && height(cached.part.predictions) == height(local_trials)*5
+            && height(cached.part.predictions) == height(local_trials)*5 ...
+            && (~needs_field_audit || isfield(cached.part,'frame_check'))
         part = cached.part;
         action = "checkpoint";
     elseif options.AggregateOnly
@@ -124,7 +138,10 @@ for index = assigned
         else
             part = run_benchmark(local_trials,split,candidates, ...
                 ShareSpatialExtraction=true,TraceFirstA=split == "final", ...
-                ValidateNativePts=split == "final");
+                ValidateNativePts=split == "final",FieldDecoder=field_decoder);
+        end
+        if needs_field_audit
+            part.frame_check = verify_field_video(local_trials,field_decoder,part);
         end
         key = {record,local_trials,fingerprint};
         temporary = string(tempname(checkpoint_dir))+".mat";
@@ -138,6 +155,9 @@ for index = assigned
     end
     if options.Workers == 1
         predictions = [predictions; part.predictions]; %#ok<AGROW>
+        if needs_field_audit
+            frame_checks = [frame_checks; part.frame_check]; %#ok<AGROW>
+        end
     end
     fprintf('%s %d/%d %s, elapsed %.1f s\n',split,index,numel(videos),action,toc(started));
 end
@@ -146,18 +166,62 @@ if options.Workers > 1
     return
 end
 if options.ExportBlindObservations
+    if needs_field_audit
+        verify_field_audit(frame_checks,trials);
+        writetable(frame_checks,fullfile(output_dir,'field_decode_audit.csv'));
+    end
     video_hashes = sortrows(trials(:,{'video_id','sha256'}),'video_id');
     video_hashes.sha256 = lower(string(video_hashes.sha256));
     assert(all(strlength(video_hashes.sha256) == 64), 'rppg:MissingFieldHashes', ...
         'Record verified original file hashes before publishing observations.');
     temporary = string(tempname(output_dir))+".mat";
     path = fullfile(output_dir,'field_observations.mat');
-    save(temporary,'freeze_json','predictions','traces','video_hashes');
+    save(temporary,'freeze_json','predictions','traces','video_hashes','frame_checks');
     movefile(temporary,path,'f');
     report = struct('observation_file',path,'attempts',height(predictions));
     return
 end
+if needs_field_audit
+    verify_field_audit(frame_checks,trials);
+end
 report = write_reports(trials,predictions,traces,freeze,output_dir,split,keys,base);
+if needs_field_audit
+    writetable(frame_checks,fullfile(output_dir,'field_decode_audit.csv'));
+end
+end
+
+function result = verify_field_video(trial,decoder,part)
+if any(ismember(string(part.predictions.failure_reason), ...
+        ["rppg:DecodedPtsMismatch","rppg:UnusablePtsSidecar"]))
+    error('rppg:InvalidFrozenFieldDecode','The video did not satisfy the field presentation contract.');
+end
+dimensions = [trial.display_height,trial.display_width];
+[expected,boundary] = read_native_pts(trial.frame_pts_csv,[trial.start_s,trial.end_s]);
+if isfield(part,'trace') && ~isempty(part.trace) && isfield(part.trace.rgb_data,'pts_verification_s')
+    assert(isequal(part.trace.rgb_data.time_s,expected),'rppg:FieldTracePtsMismatch', ...
+        'The field trace must contain the exact original analysis presentation times.');
+    difference = part.trace.rgb_data.pts_verification_s;
+    route = "analysis_decode";
+else
+    reader = FieldPtsReader(trial.video_file,decoder,[expected;boundary],dimensions);
+    close_reader = onCleanup(@() delete(reader)); %#ok<NASGU>
+    while hasFrame(reader), readFrame(reader); end
+    difference = finish(reader);
+    route = "decode_only_after_estimation_failure";
+end
+result = table(trial.video_id,numel(expected),boundary,dimensions(2),dimensions(1),difference,route, ...
+    'VariableNames',{'video_id','n_frames','excluded_boundary_s','display_width','display_height', ...
+    'max_presentation_delta_s','verification_route'});
+end
+
+function verify_field_audit(checks,trials)
+[found,index] = ismember(checks.video_id,trials.video_id);
+assert(isequal(sort(checks.video_id),sort(trials.video_id)) && all(found) && all(checks.n_frames > 0) ...
+    && all(checks.excluded_boundary_s >= trials.end_s(1)) ...
+    && all(checks.display_width == trials.display_width(index)) ...
+    && all(checks.display_height == trials.display_height(index)) ...
+    && all(checks.max_presentation_delta_s <= 1e-6),'rppg:IncompleteFieldDecodeAudit', ...
+    'Every planned video needs a passing native presentation check.');
 end
 
 function report = write_reports(trials,predictions,traces,freeze,output_dir,split,keys,base)

@@ -84,9 +84,18 @@ if policy == "registered"
 else
     [scales, fractions] = validate_policy(roi_policy);
     detector = vision.CascadeObjectDetector();
+    decoder = struct();
+    if split == "final"
+        decoder = frozen_field_decoder(freeze);
+    end
     for index = 1:height(videos)
-        [boxes, status] = detect_rois(videos.video_file(index),detector,scales,fractions);
         rows = trials.video_id == videos.video_id(index);
+        first = find(rows,1);
+        display_size = [];
+        if ~isempty(fieldnames(decoder))
+            display_size = [trials.display_height(first),trials.display_width(first)];
+        end
+        [boxes, status] = detect_rois(videos.video_file(index),detector,scales,fractions,decoder,display_size);
         trials.roi_boxes(rows) = repmat({boxes},nnz(rows),1);
         trials.roi_status(rows) = status;
     end
@@ -171,16 +180,24 @@ if any(fractions(:,3:4) <= 0,'all') || any(fractions(:,1:2)+fractions(:,3:4)>1,'
 end
 end
 
-function [boxes,status] = detect_rois(file, detector, scales, fractions)
+function [boxes,status] = detect_rois(file, detector, scales, fractions, decoder, display_size)
 boxes = [];
 status = "initial_face_not_detected";
 try
-    reader = VideoReader(file);
+    if isempty(fieldnames(decoder))
+        reader = VideoReader(file);
+    else
+        reader = FieldPtsReader(file,decoder,0,display_size);
+        close_reader = onCleanup(@() delete(reader)); %#ok<NASGU>
+    end
     if ~hasFrame(reader)
         status = "initial_frame_unavailable";
         return
     end
     frame = readFrame(reader);
+    if ~isempty(fieldnames(decoder))
+        reader.finish();
+    end
     [h,w,~] = size(frame);
     for target = scales
         if target > 0 && target < max(h,w)
