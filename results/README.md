@@ -55,3 +55,5 @@ MATLAB 경로 및 `projectRoot`는 위 Fixed 진단과 같은 방식으로 설�
 verify_spatial_streaming(projectRoot)
 tracked_spatial_stream_queue(projectRoot, unfinishedIndices)
 ```
+
+원격 재개 시 필요한 환경 확인, 저장한 10개 영상의 복원 및 동등성 검증 기준은 [원격 MATLAB 실행 기록](../docs/remote-execution.md)에 있다.
