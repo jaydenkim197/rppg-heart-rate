@@ -314,8 +314,8 @@ def main():
     parser.add_argument("--landmarker", required=True, type=Path)
     parser.add_argument("--limit", type=int, default=2)
     parser.add_argument("--duration-s", type=float, default=10)
-    parser.add_argument("--workers", type=int, choices=(1, 2), default=1,
-                        help="Two independent clip workers can share a multi-core CPU.")
+    parser.add_argument("--workers", type=int, choices=(1, 2, 3, 4), default=1,
+                        help="Use independent clip workers to share a multi-core CPU.")
     args = parser.parse_args()
     if not (1 <= args.limit <= 28 and 0 < args.duration_s <= 30):
         parser.error("Use 1–28 development clips and a window in (0,30] seconds.")
