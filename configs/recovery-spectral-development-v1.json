@@ -1,0 +1,22 @@
+{
+  "revision": "recovery-spectral-development-v1",
+  "dataset": "kyegorov/mcd_rppg",
+  "dataset_revision": "bf59b3cd1414c2a510d83c3125f16bb87d469ebb",
+  "camera_file_tag": "FullHDwebcam",
+  "condition": "after",
+  "subjects": ["1107", "1113", "1115", "1149", "1156", "1176"],
+  "subject_rule": "First six ascending numeric IDs above 1099 with matching advertised video and ppg_sync files; no exclusions or replacements.",
+  "base_plan": "configs/recovery-evaluation-v2-d10.json",
+  "region_minimum": 2,
+  "region_relative_peak_amplitude": 0.5,
+  "region_minimum_band_concentration": 0.15,
+  "max_peak_distance_in_unpadded_bins": 1,
+  "isolated_bin_margin": 0.15,
+  "motion_minimum_rms_px": 0.5,
+  "motion_band_concentration_at_peak": 0.25,
+  "motion_score_multiplier": 0.5,
+  "temporal_scale_bpm_per_update": 12,
+  "temporal_floor_multiplier": 0.35,
+  "prior_max_windows": 2,
+  "minimum_valid_reference_delta_pct_no_loss": true
+}

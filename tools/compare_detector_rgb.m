@@ -1,12 +1,15 @@
-function report = compare_detector_rgb(attempt_path, reference_path, output_dir)
+function report = compare_detector_rgb(attempt_path, reference_path, output_dir, options)
 %COMPARE_DETECTOR_RGB Apply frozen Method D to registered development RGB observations.
 % attempts.csv has video_id,candidate,csv_path, including failures for every candidate/video.
 % The per-frame CSV follows tools/compare_face_roi_frontends.py's RGB/observation layout.
+% BaselinePath optionally pairs the detections with saved frozen D development predictions.
+% The paired diagnostic includes their original tracker, ROI seeds, and decoder.
 
 arguments
     attempt_path (1,1) string
     reference_path (1,1) string
     output_dir (1,1) string
+    options.BaselinePath (1,1) string = ""
 end
 root = fileparts(fileparts(mfilename('fullpath')));
 addpath(fullfile(root,'matlab'));
@@ -32,9 +35,9 @@ end
 freeze = jsondecode(fileread(fullfile(root,'configs','frozen-evaluation-v1.json')));
 chosen = freeze.candidates(strcmp({freeze.candidates.method},'D'));
 settings = config();
-options = fieldnames(chosen.overrides);
-for k = 1:numel(options)
-    settings.(options{k}) = chosen.overrides.(options{k});
+overrides = fieldnames(chosen.overrides);
+for k = 1:numel(overrides)
+    settings.(overrides{k}) = chosen.overrides.(overrides{k});
 end
 plan = selection_plan();
 predictions = table();
@@ -122,14 +125,63 @@ if numel(ids) ~= 28 && report.ranking.state ~= "reference_gate_failed"
     report.ranking.state = "development_cohort_incomplete";
     report.ranking.selected = "";
 end
+if strlength(options.BaselinePath) > 0
+    report.baseline_comparison = pair_saved_baseline( ...
+        options.BaselinePath,predictions,report.change_pairs,names,chosen.name,plan);
+end
 if ~isfolder(output_dir), mkdir(output_dir); end
 writetable(predictions, fullfile(output_dir,'predictions.csv'));
 writetable(report.change_pairs, fullfile(output_dir,'change_pairs.csv'));
 writetable(report.metrics, fullfile(output_dir,'metrics.csv'));
 writetable(report.common_metrics, fullfile(output_dir,'common_metrics.csv'));
 writetable(report.ranking.ranking, fullfile(output_dir,'ranking.csv'));
+if isfield(report,'baseline_comparison')
+    writetable(report.baseline_comparison, fullfile(output_dir,'baseline_comparison.csv'));
+end
 fprintf('Detector comparison: %d videos, %d candidates, %d attempts. Selection state: %s\n', ...
     numel(ids), numel(names), height(predictions), report.ranking.state);
+end
+
+function comparison = pair_saved_baseline(path,predictions,changes,names,frozen_name,plan)
+baseline = readtable(path,'Delimiter',',','TextType','string');
+require_columns(baseline,predictions.Properties.VariableNames);
+baseline = baseline(baseline.method == "D" & baseline.candidate == frozen_name ...
+    & ismember(baseline.video_id,predictions.video_id),predictions.Properties.VariableNames);
+keys = {'video_id','subject_id','split','start_s','end_s'};
+registered = unique(predictions(:,keys));
+if height(baseline) ~= height(registered) || height(unique(baseline(:,keys))) ~= height(registered) ...
+        || ~isequal(sortrows(baseline(:,keys)),sortrows(registered))
+    error('rppg:DetectorBaselineTrialMismatch','Frozen D needs the same registered development intervals.');
+end
+baseline.valid_estimate = baseline.status == "ok" & isfinite(baseline.predicted_bpm);
+baseline.has_reference = isfinite(baseline.gt_bpm) & baseline.gt_bpm > 0;
+baseline = sortrows(baseline,keys);
+scored = score_selection_stage(struct('predictions',baseline),"tracking",plan,RankCandidates=false);
+base_main = baseline(baseline.start_s == plan.windows_s(1,1) & baseline.end_s == plan.windows_s(1,2),:);
+base_trend = sortrows(scored.change_pairs,{'video_id','subject_id'});
+comparison = table();
+for index = 1:numel(names)
+    test = sortrows(predictions(predictions.candidate == names(index),:),keys);
+    if ~isequaln(test.gt_bpm,baseline.gt_bpm)
+        error('rppg:DetectorBaselineReferenceMismatch','Frozen D needs the same contact PPG values.');
+    end
+    main = test(test.start_s == plan.windows_s(1,1) & test.end_s == plan.windows_s(1,2),:);
+    trend = sortrows(changes(changes.candidate == names(index),:),{'video_id','subject_id'});
+    matched_main = main.has_reference & main.valid_estimate & base_main.valid_estimate;
+    matched_trend = trend.valid_pair & base_trend.valid_pair;
+    row = table(names(index), nnz(matched_main), ...
+        mean(abs(base_main.predicted_bpm(matched_main) - main.gt_bpm(matched_main))), ...
+        mean(abs(main.predicted_bpm(matched_main) - main.gt_bpm(matched_main))), ...
+        nnz(matched_trend), mean(abs(base_trend.delta_error_bpm(matched_trend))), ...
+        mean(abs(trend.delta_error_bpm(matched_trend))), ...
+        100*mean(base_main.valid_estimate), 100*mean(main.valid_estimate), ...
+        100*nnz(base_trend.valid_pair)/nnz(base_trend.has_reference), ...
+        100*nnz(trend.valid_pair)/nnz(trend.has_reference), ...
+        'VariableNames', {'candidate','matched_bpm_count','baseline_bpm_mae','candidate_bpm_mae', ...
+        'matched_delta_count','baseline_delta_mae','candidate_delta_mae', ...
+        'baseline_valid_pct','candidate_valid_pct','baseline_trend_pct','candidate_trend_pct'});
+    comparison = [comparison; row]; %#ok<AGROW>
+end
 end
 
 function clip = load_rgb(path, regions)

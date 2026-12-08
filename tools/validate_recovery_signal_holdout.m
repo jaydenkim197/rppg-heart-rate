@@ -2,6 +2,7 @@ function report = validate_recovery_signal_holdout(stage, selection)
 %VALIDATE_RECOVERY_SIGNAL_HOLDOUT Run the frozen D10 MCD recovery comparison.
 % Run stage 'extract' for every registered subject before stage 'score'.
 % Optional selection is for bounded extraction batches and never for scoring.
+% Use 'extract-development' and 'score-development' to run the disjoint comparison.
 % Publisher PPG loader reads column 1; dataset loader pairs equal frame counts.
 % Publisher code c68ee9257dd43b9b53ad6eaaba381f94018db9e3 in ksyegorov/mcd_rppg.
 % See rppglib/data_utils.py:13 and rppglib/dataset.py:29 for the input contract.
@@ -22,6 +23,21 @@ ends = plan.recovery_video_ends_s(:);
 widths = [plan.baseline_window_s,plan.candidate_window_s];
 input = fullfile(root,'data','public','mcd-rppg-independent');
 out = fullfile(root,'results','recovery-signal-independent');
+design = [];
+stage = string(stage);
+if endsWith(stage,"-development")
+    design = jsondecode(fileread(fullfile(root,'configs','recovery-spectral-development-v1.json')));
+    assert(strcmp(design.base_plan,'configs/recovery-evaluation-v2-d10.json') && ...
+        strcmp(design.dataset,plan.holdout.dataset) && strcmp(design.dataset_revision,plan.holdout.dataset_revision) && ...
+        strcmp(design.camera_file_tag,plan.holdout.camera_file_tag) && strcmp(design.condition,plan.holdout.condition) && ...
+        ~any(ismember(subjects,string(design.subjects))));
+    subjects = string(design.subjects);
+    design.delta_step_s = plan.delta_step_s;
+    plan.spectral_development = design;
+    input = fullfile(root,'data','public','mcd-rppg-spectral-development');
+    out = fullfile(root,'results','recovery-spectral-development');
+    stage = erase(stage,"-development");
+end
 if ~isfolder(out)
     mkdir(out);
 end
@@ -50,7 +66,7 @@ switch string(stage)
             end
             base = clip_name(subject,plan);
             video = checked_path(input,manifest,"video/"+base+".avi");
-            blind = extract_blind(video,ffmpeg,decoder,detector,settings,freeze.roi_seed.fractions,ends,widths);
+            blind = extract_blind(video,ffmpeg,decoder,detector,settings,freeze.roi_seed.fractions,ends,widths,design);
             temporary = string(tempname(out))+".mat";
             save(temporary,'blind','subject','plan');
             movefile(temporary,fullfile(out,"blind-"+subject+".mat"),'f');
@@ -74,14 +90,24 @@ switch string(stage)
             [reference,quality,ppg_count] = measure_reference(ppg_file,archived.blind.full_pts, ...
                 ends,plan.reference_window_s,settings);
             b = archived.blind;
-            number = numel(ends)*2;
-            block = table(repmat(subject,number,1),repmat(ends,2,1),repelem(widths(:),numel(ends)), ...
-                repmat(reference,2,1),repmat(quality.status,2,1),repmat(quality.n_samples,2,1), ...
-                repmat(quality.gap_s,2,1),repmat(quality.band_fraction,2,1), ...
-                repmat(quality.peak_fraction,2,1),b.bpm(:),b.reason(:), ...
+            measured_widths = widths;
+            if ~isempty(design)
+                measured_widths = [widths,widths(2),widths(2)];
+            end
+            n_methods = numel(measured_widths);
+            number = numel(ends)*n_methods;
+            block = table(repmat(subject,number,1),repmat(ends,n_methods,1),repelem(measured_widths(:),numel(ends)), ...
+                repmat(reference,n_methods,1),repmat(quality.status,n_methods,1),repmat(quality.n_samples,n_methods,1), ...
+                repmat(quality.gap_s,n_methods,1),repmat(quality.band_fraction,n_methods,1), ...
+                repmat(quality.peak_fraction,n_methods,1),b.bpm(:),b.reason(:), ...
                 'VariableNames',{'subject','end_s','width_s','reference_bpm','reference_status', ...
                 'reference_samples','reference_gap_s','reference_band_fraction','reference_peak_fraction', ...
                 'predicted_bpm','failure_reason'});
+            if ~isempty(design)
+                block.method = repelem(["D30";"D10";"S10_instant";"S10_causal"],numel(ends));
+                block.spectral_margin = b.margin(:);
+                block.spectral_roi_support = b.support(:);
+            end
             rows = [rows; block]; %#ok<AGROW>
             diagnostic = table(subject,b.video_status,numel(b.full_pts),ppg_count,b.n_decoded, ...
                 b.roi_seen,b.width,b.height,b.max_time_error_s, ...
@@ -89,8 +115,12 @@ switch string(stage)
                 'decoded_frames','frames_with_roi','frame_width','frame_height','max_pts_error_s'});
             diagnostics = [diagnostics; diagnostic]; %#ok<AGROW>
         end
-        [metrics,gates,subject_metrics] = summarize(rows,widths,plan);
-        assert(height(rows)==numel(subjects)*numel(ends)*2 && height(diagnostics)==numel(subjects));
+        if isempty(design)
+            [metrics,gates,subject_metrics] = summarize(rows,widths,plan);
+        else
+            [metrics,gates,subject_metrics] = summarize_development(rows,plan,design);
+        end
+        assert(height(rows)==numel(subjects)*numel(ends)*n_methods && height(diagnostics)==numel(subjects));
         writetable(rows,fullfile(out,'predictions.csv'));
         writetable(metrics,fullfile(out,'metrics.csv'));
         writetable(gates,fullfile(out,'gates.csv'));
@@ -116,11 +146,15 @@ listing = dir(path);
 assert(isscalar(listing) && listing.bytes == row.bytes,'File size or path mismatch for %s.',name);
 end
 
-function blind = extract_blind(path,ffmpeg,decoder,detector,settings,fractions,ends,widths)
-bpm = NaN(numel(ends),2);
+function blind = extract_blind(path,ffmpeg,decoder,detector,settings,fractions,ends,widths,design)
+bpm = NaN(numel(ends),numel(widths)+2*~isempty(design));
 blind = struct('full_pts',[],'n_decoded',0,'roi_seen',0,'width',0,'height',0, ...
     'max_time_error_s',NaN,'video_status',"unread",'bpm',bpm, ...
     'reason',repmat("not_processed",size(bpm)));
+if ~isempty(design)
+    blind.margin = bpm;
+    blind.support = bpm;
+end
 try
     command = sprintf('"%s" -hide_banner -v error -nostdin -copyts -i "%s" -map 0:v:0 -c:v copy -f framecrc -', ...
         ffmpeg,path);
@@ -160,6 +194,7 @@ try
         'Verified decoded PTS differ from native packet timeline.');
     blind.max_time_error_s = raw.pts_verification_s;
     blind.video_status = "ok";
+    previous = struct('bpm',NaN,'time',-Inf);
     for endpoint = 1:numel(ends)
         for index = 1:numel(widths)
             stop = ends(endpoint);
@@ -167,20 +202,64 @@ try
             keep = raw.time_s >= start & raw.time_s < stop;
             if stop > raw.interval_s(2) || nnz(keep) < 2
                 blind.reason(endpoint,index) = "window_not_captured";
+                if ~isempty(design) && index == 2
+                    blind.reason(endpoint,3:4) = "window_not_captured";
+                end
                 continue
             end
             crop = struct('time_s',raw.time_s(keep),'raw_rgb',raw.raw_rgb(keep,:,:), ...
                 'measurement_rgb',raw.measurement_rgb(keep,:,:),'pixel_counts',raw.pixel_counts(keep,:), ...
                 'valid',raw.valid(keep),'roi_valid',raw.roi_valid(keep,:));
-            result = estimate_hr(apply_method(crop,'D',settings),settings);
+            signal = apply_method(crop,'D',settings);
+            result = estimate_hr(signal,settings);
             blind.bpm(endpoint,index) = result.predicted_bpm;
             blind.reason(endpoint,index) = string(result.failure_reason);
+            if ~isempty(design) && index == 2
+                [instant,causal,previous] = recovery_spectral_peak(signal,raw.roi_positions(keep,:,:), ...
+                    crop.time_s,stop,previous,settings,design);
+                blind.bpm(endpoint,3:4) = [instant.bpm,causal.bpm];
+                blind.reason(endpoint,3:4) = [instant.reason,causal.reason];
+                blind.margin(endpoint,3:4) = [instant.margin,causal.margin];
+                blind.support(endpoint,3:4) = [instant.support,causal.support];
+            end
         end
     end
 catch issue
     blind.video_status = string(issue.identifier);
     blind.bpm(:) = NaN;
     blind.reason(:) = string(issue.identifier);
+end
+end
+
+function [metrics,gates,subject_metrics] = summarize_development(rows,plan,design)
+metrics = table();
+gates = table();
+subject_metrics = table();
+for baseline = ["D30","D10"]
+    for candidate = ["S10_instant","S10_causal"]
+        base = rows(rows.method == baseline,:);
+        test = rows(rows.method == candidate,:);
+        widths = [base.width_s(1);test.width_s(1)];
+        base.width_s(:) = 1;
+        test.width_s(:) = 2;
+        [pair,criteria,subjects] = summarize([base;test],[1,2],plan);
+        pair.window_s = widths;
+        pair.method = [baseline;candidate];
+        pair.comparison_baseline = repmat(baseline,2,1);
+        pair.comparison_candidate = repmat(candidate,2,1);
+        delta_coverage = pair.valid_reference_delta_pct(2)-pair.valid_reference_delta_pct(1);
+        coverage_rule = table("valid_reference_delta_pct_change",delta_coverage,0, ...
+            delta_coverage >= 0 || ~design.minimum_valid_reference_delta_pct_no_loss, ...
+            'VariableNames',criteria.Properties.VariableNames);
+        criteria = [criteria;coverage_rule];
+        criteria.baseline = repmat(baseline,height(criteria),1);
+        criteria.candidate = repmat(candidate,height(criteria),1);
+        subjects.baseline = repmat(baseline,height(subjects),1);
+        subjects.candidate = repmat(candidate,height(subjects),1);
+        metrics = [metrics;pair]; %#ok<AGROW>
+        gates = [gates;criteria]; %#ok<AGROW>
+        subject_metrics = [subject_metrics;subjects]; %#ok<AGROW>
+    end
 end
 end
 
