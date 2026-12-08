@@ -2,14 +2,16 @@ function report = compare_detector_rgb(attempt_path, reference_path, output_dir,
 %COMPARE_DETECTOR_RGB Apply frozen Method D to registered development RGB observations.
 % attempts.csv has video_id,candidate,csv_path, including failures for every candidate/video.
 % The per-frame CSV follows tools/compare_face_roi_frontends.py's RGB/observation layout.
-% BaselinePath optionally pairs the detections with saved frozen D development predictions.
+% BaselinePath optionally pairs the detections with saved frozen D predictions.
 % The paired diagnostic includes their original tracker, ROI seeds, and decoder.
+% Independent validates only the single registered frozen candidate without ranking.
 
 arguments
     attempt_path (1,1) string
     reference_path (1,1) string
     output_dir (1,1) string
     options.BaselinePath (1,1) string = ""
+    options.Independent (1,1) logical = false
 end
 root = fileparts(fileparts(mfilename('fullpath')));
 addpath(fullfile(root,'matlab'));
@@ -18,8 +20,10 @@ reference = readtable(reference_path, 'Delimiter',',', 'TextType','string');
 require_columns(attempts, {'video_id','candidate','csv_path'});
 require_columns(reference, {'video_id','subject_id','split','start_s','end_s','gt_bpm'});
 keys = {'video_id','start_s','end_s'};
-if any(reference.split ~= "development")
-    error('rppg:HoldoutSelection','Detector candidate scoring uses development data only.');
+split = "development";
+if options.Independent, split = "independent"; end
+if any(reference.split ~= split)
+    error('rppg:HoldoutSelection','Reference rows must match the requested evaluation split.');
 end
 if height(reference) ~= height(unique(reference(:,keys)))
     error('rppg:DuplicateReference','Each reference window must have a unique video and interval.');
@@ -32,7 +36,8 @@ if isempty(attempts) || any(ismissing(attempts.video_id) | ismissing(attempts.ca
     error('rppg:IncompleteDetectorIndex','Register one attempt for every video and candidate, including failures.');
 end
 
-freeze = jsondecode(fileread(fullfile(root,'configs','frozen-evaluation-v1.json')));
+method_file = fullfile(root,'configs','frozen-evaluation-v1.json');
+freeze = jsondecode(fileread(method_file));
 chosen = freeze.candidates(strcmp({freeze.candidates.method},'D'));
 settings = config();
 overrides = fieldnames(chosen.overrides);
@@ -40,6 +45,15 @@ for k = 1:numel(overrides)
     settings.(overrides{k}) = chosen.overrides.(overrides{k});
 end
 plan = selection_plan();
+if options.Independent
+    lock = jsondecode(fileread(fullfile(root,'configs','ubfc-landmark-polygon-holdout-v1.json')));
+    assert(isequal(sort(ids),sort(string(lock.subjects))) && ...
+        isequal(sort(unique(reference.video_id)),sort(ids)) && ...
+        isequal(names,string(lock.candidate)) && strlength(options.BaselinePath) > 0 && ...
+        strcmp(chosen.name,lock.baseline) && isequal(plan.windows_s,lock.windows_s) && ...
+        strcmp(file_sha256(method_file),lock.frozen_method_config_sha256), ...
+        'rppg:DetectorHoldoutRegistration','Expected the frozen single candidate and all 14 registered independent inputs.');
+end
 predictions = table();
 index_dir = fileparts(attempt_path);
 for n = 1:numel(ids)
@@ -120,8 +134,8 @@ for n = 1:numel(ids)
 end
 predictions.valid_estimate = predictions.status == "ok" & isfinite(predictions.predicted_bpm);
 predictions.has_reference = isfinite(predictions.gt_bpm) & predictions.gt_bpm > 0;
-report = score_selection_stage(struct('predictions',predictions), "tracking", plan);
-if numel(ids) ~= 28 && report.ranking.state ~= "reference_gate_failed"
+report = score_selection_stage(struct('predictions',predictions),"tracking",plan,RankCandidates=~options.Independent);
+if ~options.Independent && numel(ids) ~= 28 && report.ranking.state ~= "reference_gate_failed"
     report.ranking.state = "development_cohort_incomplete";
     report.ranking.selected = "";
 end
@@ -129,17 +143,57 @@ if strlength(options.BaselinePath) > 0
     report.baseline_comparison = pair_saved_baseline( ...
         options.BaselinePath,predictions,report.change_pairs,names,chosen.name,plan);
 end
+if options.Independent
+    report.verification = verify_frozen_candidate(report,freeze,plan,lock);
+end
 if ~isfolder(output_dir), mkdir(output_dir); end
 writetable(predictions, fullfile(output_dir,'predictions.csv'));
 writetable(report.change_pairs, fullfile(output_dir,'change_pairs.csv'));
 writetable(report.metrics, fullfile(output_dir,'metrics.csv'));
 writetable(report.common_metrics, fullfile(output_dir,'common_metrics.csv'));
-writetable(report.ranking.ranking, fullfile(output_dir,'ranking.csv'));
 if isfield(report,'baseline_comparison')
     writetable(report.baseline_comparison, fullfile(output_dir,'baseline_comparison.csv'));
 end
-fprintf('Detector comparison: %d videos, %d candidates, %d attempts. Selection state: %s\n', ...
-    numel(ids), numel(names), height(predictions), report.ranking.state);
+if options.Independent
+    writetable(report.verification,fullfile(output_dir,'verification.csv'));
+    fprintf('Frozen detector verification: %d videos, %d attempts, %d/%d checks passed.\n', ...
+        numel(ids),height(predictions),nnz(report.verification.pass),height(report.verification));
+else
+    writetable(report.ranking.ranking,fullfile(output_dir,'ranking.csv'));
+    fprintf('Detector comparison: %d videos, %d candidates, %d attempts. Selection state: %s\n', ...
+        numel(ids), numel(names), height(predictions), report.ranking.state);
+end
+end
+
+function checks = verify_frozen_candidate(report,freeze,plan,lock)
+m = report.metrics;
+p = report.baseline_comparison;
+names = ["reference_subjects","reference_trend_pairs","candidate_paired","mae_bpm","error_sd_bpm", ...
+    "delta_mae_bpm","valid_pct","within_10_pct","trend_pair_pct","paired_mae_increase_bpm", ...
+    "paired_delta_mae_increase_bpm","valid_pct_decrease","trend_pair_pct_decrease"]';
+actual = [report.n_reference_subjects,report.n_reference_trend_pairs,m.n_paired,m.MAE, ...
+    m.within_trial_error_sd_bpm,m.delta_mae_bpm,m.valid_rate_pct,m.within_10_pct,m.trend_pair_rate_pct, ...
+    p.candidate_bpm_mae-p.baseline_bpm_mae,p.candidate_delta_mae-p.baseline_delta_mae, ...
+    p.baseline_valid_pct-p.candidate_valid_pct,p.baseline_trend_pct-p.candidate_trend_pct]';
+limit = [freeze.independent_min_reference_subjects,freeze.independent_min_reference_trend_pairs, ...
+    freeze.independent_min_paired,reshape(plan.gate,1,[]),plan.min_paired_trend_rate_pct, ...
+    lock.paired_max_mae_increase_bpm,lock.paired_max_delta_mae_increase_bpm, ...
+    lock.maximum_valid_rate_decrease_pct,lock.maximum_trend_coverage_decrease_pct]';
+maximum = [false(3,1);true(3,1);false(3,1);true(4,1)];
+pass = actual >= limit;
+pass(maximum) = actual(maximum) <= limit(maximum);
+checks = table(names,actual,limit,maximum,pass,'VariableNames',{'check','observed','limit','is_maximum','pass'});
+end
+
+function hash = file_sha256(path)
+id = fopen(path,'r');
+assert(id > 0,'rppg:DetectorVerificationFile','Cannot open frozen method configuration.');
+close_file = onCleanup(@() fclose(id));
+digest = System.Security.Cryptography.SHA256.Create();
+close_digest = onCleanup(@() digest.Dispose());
+payload = fread(id,Inf,'*uint8')';
+payload = uint8(strrep(char(payload),char([13,10]),newline));
+hash = lower(reshape(dec2hex(uint8(digest.ComputeHash(NET.convertArray(payload,'System.Byte'))),2)',1,[]));
 end
 
 function comparison = pair_saved_baseline(path,predictions,changes,names,frozen_name,plan)
