@@ -2,6 +2,7 @@ function report = compare_recovery_color_candidates(stage)
 %COMPARE_RECOVERY_COLOR_CANDIDATES Ablate CHROM and PBV on fixed public RGB.
 % 'selftest' uses synthetic RGB. 'predict' writes blinded estimates from the
 % registered public development cache. 'score' joins the frozen D baselines.
+% Add '-interaction' to predict or score to use the registered landmark ROI comparison.
 
 root = fileparts(fileparts(mfilename('fullpath')));
 addpath(fullfile(root,'matlab'));
@@ -29,6 +30,24 @@ kinds = repelem(["CHROM";"PBV"], numel(widths));
 widths = repmat(widths,2,1);
 source = fullfile(root,'results','recovery-spectral-development');
 out = fullfile(root,'results','recovery-color-development');
+stage = string(stage);
+interaction = endsWith(stage,"-interaction");
+if interaction
+    geometry = read_config('configs/recovery-roi-color-interaction-v1.json');
+    assert(strcmp(geometry.cohort,design.development_plan) ...
+        && strcmp(geometry.color,'configs/recovery-color-development-v1.json') ...
+        && isequal(geometry.durations_s,design.analysis_window_s));
+    frontends = string(geometry.frontends(:));
+    colors = string(geometry.projections(:));
+    matrix_widths = repmat(design.analysis_window_s(:),numel(colors),1);
+    projections = repelem(colors,numel(design.analysis_window_s));
+    names = repelem(frontends,numel(matrix_widths)) + "_" ...
+        + repmat(projections+string(matrix_widths),numel(frontends),1);
+    kinds = repmat(projections,numel(frontends),1);
+    widths = repmat(matrix_widths,numel(frontends),1);
+    stage = erase(stage,"-interaction");
+    out = fullfile(root,'results','recovery-roi-color-interaction');
+end
 
 switch string(stage)
     case "selftest"
@@ -40,6 +59,15 @@ switch string(stage)
             'TextType','string');
         assert(height(manifest) == 2*numel(subjects) && ...
             all(manifest.revision == string(development.dataset_revision)));
+        if interaction
+            landmark_root = fullfile(source,'landmark-rgb');
+            attempts = readtable(fullfile(landmark_root,'attempts.csv'),'TextType','string');
+            attempts.video_id = string(attempts.video_id);
+            observed = sort(attempts.video_id+"/"+attempts.candidate);
+            registered = sort(repelem(subjects,numel(frontends))+"/"+repmat(frontends,numel(subjects),1));
+            assert(isequal(observed,registered), ...
+                'rppg:RecoveryLandmarkIndex','Expected both ROI shapes once per registered subject.');
+        end
         for subject = subjects'
             path = fullfile(source,'rgb-cache',subject+".mat");
             assert(isfile(path),'rppg:MissingColorRgbCache','Missing development RGB cache for %s.',subject);
@@ -58,8 +86,21 @@ switch string(stage)
                 assert(isequal(cached.raw.time_s(:),pts(pts >= 0 & pts < max(ends))), ...
                     'Cached RGB and source PTS differ for %s.',subject);
             end
-            block = measure(cached.raw,subject,ends,names,kinds,widths,settings,design);
-            block.source_status = repmat(string(cached.video_status),height(block),1);
+            if interaction
+                block = table();
+                for index = 1:numel(frontends)
+                    files = attempts(attempts.video_id == subject & attempts.candidate == frontends(index),:);
+                    [rgb,status] = landmark_rgb(landmark_root,files.csv_path,cached.full_pts, ...
+                        settings.roi_names,max(ends),geometry.pts_tolerance_s);
+                    methods = (index-1)*numel(matrix_widths) + (1:numel(matrix_widths));
+                    measured = measure(rgb,subject,ends,names(methods),kinds(methods),widths(methods),settings,design);
+                    measured.source_status = repmat(status,height(measured),1);
+                    block = [block;measured]; %#ok<AGROW>
+                end
+            else
+                block = measure(cached.raw,subject,ends,names,kinds,widths,settings,design);
+                block.source_status = repmat(string(cached.video_status),height(block),1);
+            end
             rows = [rows; block]; %#ok<AGROW>
             pos = measure(cached.raw,subject,ends,["D10";"D30"],repmat("POS",2,1), ...
                 [plan.candidate_window_s;plan.baseline_window_s],settings,design);
@@ -116,6 +157,10 @@ switch string(stage)
         writetable(report.metrics,fullfile(out,'metrics.csv'));
         writetable(report.gates,fullfile(out,'gates.csv'));
         writetable(report.subject_metrics,fullfile(out,'subject_metrics.csv'));
+        if interaction
+            report.shape_comparison = compare_shapes(trial,frontends,projections+string(matrix_widths),plan.delta_step_s);
+            writetable(report.shape_comparison,fullfile(out,'shape_comparison.csv'));
+        end
         disp(report.metrics(:,{'method','comparison_baseline','comparison_candidate','valid_pct', ...
             'valid_reference_delta_pct','mae_bpm','delta_mae_bpm','common_mae_bpm','common_delta_mae_bpm'}));
     otherwise
@@ -125,6 +170,41 @@ end
     function value = read_config(path)
         value = jsondecode(fileread(fullfile(root,path)));
     end
+end
+
+function [rgb,status] = landmark_rgb(folder,relative_path,source_pts,regions,end_s,tolerance_s)
+rgb = [];
+status = "detector_observations_missing";
+if ismissing(relative_path) || strlength(relative_path) == 0, return; end
+path = fullfile(folder,relative_path);
+assert(isfile(path),'rppg:RecoveryLandmarkObservations','Expected registered landmark observations.');
+rgb = load_face_rgb_observations(path,regions);
+expected = source_pts(source_pts >= 0 & source_pts < end_s);
+assert(isequal(size(rgb.time_s),size(expected)) && all(abs(rgb.time_s-expected) <= tolerance_s), ...
+    'rppg:RecoveryLandmarkFrameClock','Landmark observations must match every registered source PTS.');
+rgb.time_s = expected;
+rgb.measurement_rgb = rgb.raw_rgb;
+rgb.interval_s = [0,end_s];
+status = "ok";
+end
+
+function comparison = compare_shapes(rows,frontends,methods,step_s)
+comparison = table();
+for index = 1:numel(methods)
+    left = sortrows(rows(rows.method == frontends(1)+"_"+methods(index),:),{'subject','end_s'});
+    right = sortrows(rows(rows.method == frontends(2)+"_"+methods(index),:),{'subject','end_s'});
+    absolute = abs([left.predicted_bpm,right.predicted_bpm]-left.reference_bpm);
+    adjacent = left.subject(1:end-1) == left.subject(2:end) & diff(left.end_s) == step_s;
+    change = abs(diff([left.predicted_bpm,right.predicted_bpm])-diff(left.reference_bpm));
+    paired = all(isfinite(absolute),2);
+    delta_paired = adjacent & all(isfinite(change),2);
+    row = table(methods(index),nnz(paired),mean(absolute(paired,1)),mean(absolute(paired,2)), ...
+        nnz(delta_paired),mean(change(delta_paired,1)),mean(change(delta_paired,2)), ...
+        nnz(isfinite(left.predicted_bpm)),nnz(isfinite(right.predicted_bpm)), ...
+        'VariableNames',{'projection_window','matched_bpm','rectangle_mae','polygon_mae', ...
+        'matched_delta','rectangle_delta_mae','polygon_delta_mae','rectangle_valid','polygon_valid'});
+    comparison = [comparison;row]; %#ok<AGROW>
+end
 end
 
 function rows = measure(rgb,subject,ends,names,kinds,widths,settings,design)
@@ -147,7 +227,13 @@ for method = 1:numel(names)
                 'valid',rgb.valid(keep),'roi_valid',rgb.roi_valid(keep,:));
             signal = apply_method(crop,'D',settings);
         else
+        if kinds(method) == "POS"
+            observed = struct('time_s',rgb.time_s(keep),'measurement_rgb',rgb.measurement_rgb(keep,:,:), ...
+                'pixel_counts',rgb.pixel_counts(keep,:),'valid',rgb.valid(keep),'roi_valid',rgb.roi_valid(keep,:));
+            signal = apply_method(observed,'D',settings);
+        else
             [signal,invalid_inner(index,method)] = color_signal(rgb,keep,kinds(method),settings,design);
+        end
         end
         result = estimate_hr(signal,settings);
         bpm(index,method) = result.predicted_bpm;

@@ -1,0 +1,12 @@
+{
+  "revision": "recovery-landmark-fallback-v1",
+  "interaction_plan": "configs/recovery-roi-color-interaction-v1.json",
+  "ordered_candidates": [
+    ["landmark_polygon_PBV30", "D10"],
+    ["landmark_polygon_POS30", "D10"]
+  ],
+  "condition": "Use the first finite BPM emitted by the original validity and SQI rules at the same analysis endpoint. Record the selected source and all component failure reasons. No reference data, past output, or interpolation enters this choice.",
+  "reason": "The polygon 30-second estimators showed paired accuracy gains but reduced coverage versus D10. Test whether an existing valid estimate from a separately observed ROI recovers coverage under the unchanged gates.",
+  "promotion": "Require all eleven unchanged gates against D30 and D10. If both candidates pass, choose the larger minimum paired gain across both errors and both baselines, then the registered order on exact ties.",
+  "independent_holdout_subjects": ["1180", "1181", "1213", "1217", "1234", "1259"]
+}
