@@ -1,0 +1,25 @@
+{
+  "revision": "recovery-color-development-v1",
+  "base_plan": "configs/recovery-evaluation-v2-d10.json",
+  "development_plan": "configs/recovery-spectral-development-v1.json",
+  "analysis_window_s": [10, 30],
+  "color_band_hz": [0.5, 3.5],
+  "chrom_window_s": 1.6,
+  "pbv_window_s": 3.2,
+  "pbv_signature_rgb": [0.33, 0.78, 0.53],
+  "pbv_minimum_reciprocal_condition": 1e-8,
+  "overlap_fraction": 0.5,
+  "minimum_valid_reference_delta_pct_no_loss": true,
+  "analysis": "CHROM10, CHROM30, PBV10, PBV30; compare each to POS D30 and D10 using seven fixed endpoints 30:5:60 and the same 10-second contact reference.",
+  "preprocessing": "Frame-level validity and gap rules match POS. Each region and inner color window uses mean-normalized RGB, the frequency-domain pulse-band selection described in the PBV paper, and weighted Hann overlap-add. An extra last window covers the last observed samples without padding.",
+  "chrom": "X=3R-2G; Y=1.5R+G-1.5B; S=X-(std(X)/std(Y))*Y. The 1.6 s and 50% overlap follow the rPPG-Toolbox replication; band selection follows the common preprocessing in the PBV paper.",
+  "pbv": "C columns are normalized centered RGB. w=(C' C)\u005cp, scaled to unit norm, S=Cw. Use a published white-illumination signature without webcam calibration. Use 3.2 s for the paper's short 64-frame scale at 20 Hz. Ill-conditioned subwindows are missing; no regularization, pseudo-inverse or color fallback.",
+  "score": "Use the existing frozen Method D outer bandpass, FFT, SQI, region fusion and strict development gates. Pair with the existing D30/D10 rows by subject, endpoint and exact reference.",
+  "sources": {
+    "chrom": "https://doi.org/10.1109/TBME.2013.2266196",
+    "chrom_window_replication": "https://github.com/ubicomplab/rPPG-Toolbox/blob/main/unsupervised_methods/methods/CHROME_DEHAAN.py",
+    "pbv": "https://doi.org/10.1088/0967-3334/35/9/1913",
+    "pbv_signature": "https://patents.google.com/patent/EP3773154B1/en",
+    "fitness": "https://doi.org/10.1088/1361-6579/aa6d02"
+  }
+}
