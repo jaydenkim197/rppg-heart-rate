@@ -1,8 +1,10 @@
-function report = validate_recovery_signal_holdout(stage, selection)
+function report = validate_recovery_signal_holdout(stage, selection, candidates)
 %VALIDATE_RECOVERY_SIGNAL_HOLDOUT Run the frozen D10 MCD recovery comparison.
 % Run stage 'extract' for every registered subject before stage 'score'.
 % Optional selection is for bounded extraction batches and never for scoring.
 % Use 'extract-development' and 'score-development' to run the disjoint comparison.
+% 'cache-development' exports raw RGB observations without invoking any estimator or PPG.
+% 'summarize-development' accepts prediction rows and candidate method names.
 % Publisher PPG loader reads column 1; dataset loader pairs equal frame counts.
 % Publisher code c68ee9257dd43b9b53ad6eaaba381f94018db9e3 in ksyegorov/mcd_rppg.
 % See rppglib/data_utils.py:13 and rppglib/dataset.py:29 for the input contract.
@@ -38,15 +40,26 @@ if endsWith(stage,"-development")
     out = fullfile(root,'results','recovery-spectral-development');
     stage = erase(stage,"-development");
 end
+if stage == "summarize"
+    assert(nargin == 3 && ~isempty(design),'A development prediction table and candidate names are required.');
+    [metrics,gates,subject_metrics] = summarize_development(selection,plan,design,string(candidates));
+    report = struct('metrics',metrics,'gates',gates,'subject_metrics',subject_metrics);
+    return
+end
+cache_only = stage == "cache";
+if cache_only
+    assert(~isempty(design),'Raw cache export is restricted to the registered development cohort.');
+    out = fullfile(out,'rgb-cache');
+end
 if ~isfolder(out)
     mkdir(out);
 end
 manifest = readtable(fullfile(input,'manifest.csv'),'Delimiter',',','TextType','string');
-assert(height(manifest) == 2*numel(subjects) && ...
+assert(height(manifest) == (2-cache_only)*numel(subjects) && ...
     all(manifest.revision == string(plan.holdout.dataset_revision)));
 report = struct();
 switch string(stage)
-    case "extract"
+    case {"extract","cache"}
         if nargin < 2
             selection = subjects;
         end
@@ -65,9 +78,21 @@ switch string(stage)
                 continue
             end
             base = clip_name(subject,plan);
-            video = checked_path(input,manifest,"video/"+base+".avi");
-            blind = extract_blind(video,ffmpeg,decoder,detector,settings,freeze.roi_seed.fractions,ends,widths,design);
+            video_entry = "video/"+base+".avi";
+            video = checked_path(input,manifest,video_entry);
+            [blind,raw,observed_settings] = extract_blind(video,ffmpeg,decoder,detector,settings, ...
+                freeze.roi_seed.fractions,ends,widths,design,cache_only);
             temporary = string(tempname(out))+".mat";
+            if cache_only
+                full_pts = blind.full_pts;
+                video_status = blind.video_status;
+                video_sha256 = manifest.sha256(manifest.path == video_entry);
+                matlab_release = version('-release');
+                save(temporary,'raw','full_pts','subject','video_status','video_sha256','observed_settings','matlab_release','plan');
+                movefile(temporary,fullfile(out,subject+".mat"),'f');
+                fprintf('%s %s cache; %d packets, %d decoded\n',subject,video_status,numel(full_pts),blind.n_decoded);
+                continue
+            end
             save(temporary,'blind','subject','plan');
             movefile(temporary,fullfile(out,"blind-"+subject+".mat"),'f');
             fprintf('%s %s, %d packets, %d decoded, %d/%d finite\n', ...
@@ -118,7 +143,7 @@ switch string(stage)
         if isempty(design)
             [metrics,gates,subject_metrics] = summarize(rows,widths,plan);
         else
-            [metrics,gates,subject_metrics] = summarize_development(rows,plan,design);
+            [metrics,gates,subject_metrics] = summarize_development(rows,plan,design,["S10_instant","S10_causal"]);
         end
         assert(height(rows)==numel(subjects)*numel(ends)*n_methods && height(diagnostics)==numel(subjects));
         writetable(rows,fullfile(out,'predictions.csv'));
@@ -130,7 +155,7 @@ switch string(stage)
         disp(gates);
         report = struct('metrics',metrics,'gates',gates);
     otherwise
-        error('rppg:InvalidMcdStage','Use stage extract or score.');
+        error('rppg:InvalidMcdStage','Use extract, score, cache-development, or summarize-development.');
 end
 end
 
@@ -146,8 +171,9 @@ listing = dir(path);
 assert(isscalar(listing) && listing.bytes == row.bytes,'File size or path mismatch for %s.',name);
 end
 
-function blind = extract_blind(path,ffmpeg,decoder,detector,settings,fractions,ends,widths,design)
+function [blind,raw,settings] = extract_blind(path,ffmpeg,decoder,detector,settings,fractions,ends,widths,design,cache_only)
 bpm = NaN(numel(ends),numel(widths)+2*~isempty(design));
+raw = [];
 blind = struct('full_pts',[],'n_decoded',0,'roi_seen',0,'width',0,'height',0, ...
     'max_time_error_s',NaN,'video_status',"unread",'bpm',bpm, ...
     'reason',repmat("not_processed",size(bpm)));
@@ -194,6 +220,9 @@ try
         'Verified decoded PTS differ from native packet timeline.');
     blind.max_time_error_s = raw.pts_verification_s;
     blind.video_status = "ok";
+    if cache_only
+        return
+    end
     previous = struct('bpm',NaN,'time',-Inf);
     for endpoint = 1:numel(ends)
         for index = 1:numel(widths)
@@ -228,17 +257,40 @@ catch issue
     blind.video_status = string(issue.identifier);
     blind.bpm(:) = NaN;
     blind.reason(:) = string(issue.identifier);
+    raw = [];
 end
 end
 
-function [metrics,gates,subject_metrics] = summarize_development(rows,plan,design)
+function [metrics,gates,subject_metrics] = summarize_development(rows,plan,design,candidates)
+rows.subject = string(rows.subject);
+rows.method = string(rows.method);
+assert(~isempty(candidates) && numel(unique(candidates)) == numel(candidates) && ...
+    ~any(ismember(candidates,["D30","D10"])));
+methods = ["D30","D10",reshape(candidates,1,[])];
+subjects = string(design.subjects);
+ends = plan.recovery_video_ends_s(:);
+assert(height(rows) == numel(subjects)*numel(ends)*numel(methods) && ...
+    all(ismember(rows.method,methods)),'Unexpected methods or row count in development comparison.');
+baseline_reference = table();
+for method = methods
+    trial = sortrows(rows(rows.method == method,:),{'subject','end_s'});
+    assert(isequal(trial.subject,repelem(sort(subjects),numel(ends))) && ...
+        isequal(trial.end_s,repmat(ends,numel(subjects),1)), ...
+        'Development scoring requires all registered subjects and analysis windows.');
+    if method == "D30"
+        baseline_reference = trial(:,{'subject','end_s','reference_bpm'});
+    else
+        assert(isequaln(trial(:,{'subject','end_s','reference_bpm'}),baseline_reference), ...
+            'Development methods must share the exact same contact reference.');
+    end
+end
 metrics = table();
 gates = table();
 subject_metrics = table();
 for baseline = ["D30","D10"]
-    for candidate = ["S10_instant","S10_causal"]
-        base = rows(rows.method == baseline,:);
-        test = rows(rows.method == candidate,:);
+    for candidate = methods(3:end)
+        base = sortrows(rows(rows.method == baseline,:),{'subject','end_s'});
+        test = sortrows(rows(rows.method == candidate,:),{'subject','end_s'});
         widths = [base.width_s(1);test.width_s(1)];
         base.width_s(:) = 1;
         test.width_s(:) = 2;
