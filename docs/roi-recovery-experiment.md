@@ -6,7 +6,7 @@
 
 | 확인할 문제 | 대조와 후보 | 실험 근거 |
 |---|---|---|
-| 교수님 과제의 동일 피부 추적 | 첫 프레임 고정 ROI · 기존 Cascade 초기화와 KLT+NCC · KLT의 2D 유사변환 · 신뢰도 기반 재검출 | 과제 안내 4쪽은 프레임 간 동일 인물 피부 추적을 요구한다. 5쪽과 11쪽은 방법 사이 측정 조건을 동일하게 유지하고 실패를 포함하도록 한다. 제공된 안내에는 특정 추적기 이름이 없다. Shi–Tomasi 특징점과 기존 KLT를 재사용한다. [Shi와 Tomasi](https://ecommons.cornell.edu/entities/publication/734ceca8-810a-4cfc-8f2d-6cca5a603632) · [MATLAB 변환 추정](https://www.mathworks.com/help/vision/ref/estgeotform2d.html) |
+| 교수님 과제의 동일 피부 추적 | 첫 프레임 고정 ROI · 기존 Cascade 초기화와 KLT+NCC · KLT의 2D 유사변환 · 신뢰도 기반 재검출 | 과제 안내 4쪽은 프레임 간 동일 인물 피부 추적을 요구한다. 5쪽과 11쪽은 방법 사이 측정 조건을 동일하게 유지하고 실패를 포함하도록 한다. 수업에서 별도로 제안된 방식은 MediaPipe라고 사용자가 확인했다. KLT 후보는 Shi–Tomasi 특징점을 사용한다. [Shi와 Tomasi](https://ecommons.cornell.edu/entities/publication/734ceca8-810a-4cfc-8f2d-6cca5a603632) · [MATLAB 변환 추정](https://www.mathworks.com/help/vision/ref/estgeotform2d.html) |
 | 얼굴 상자와 피부 부위 재등록 | FaceMesh 랜드마크 기반 상자·다각형 · 얼굴 전용 YOLO · YuNet | 같은 후단에서 얼굴 상자 검출과 부위별 다각형 효과를 비교한다. 팀원 `origin/hi`의 원본 RGB 샘플링과 과제 강의 14-1의 YOLO 객체 검출 설명을 참고한다. 모델·가중치 출처와 해시는 실행 로그에 기록한다. [Face Landmarker](https://developers.google.com/edge/mediapipe/solutions/vision/face_landmarker?tab=Python) |
 | ROI가 유지되는데 심박을 놓치는 경우 | 전체 창의 최대 피크 · 짧은 겹침 창 · 영역 간 주파수 합의와 복구 가능한 짧은 관측 공백 처리 | 운동 뒤 회복 중에는 심박 주파수가 이동하고 얼굴 움직임·호흡 성분이 섞일 수 있다. POS 투영과 FFT 이후의 판정을 별도 실험으로 분리한다. [POS 원 논문](https://doi.org/10.1109/TBME.2016.2609282) · [회복 구간 분석](https://www.mdpi.com/2079-9292/15/18/4221) |
 
@@ -19,3 +19,9 @@
 - 독립 회복 후보는 운동 전후 영상 및 접촉 PPG가 함께 제공되는 MCD-rPPG다. 제공 자료의 카메라별 프레임 시각과 PPG 정렬 및 사용 조건을 먼저 확인한다. 처리 가능한 소수 피험자는 식별자 순서와 영상·참조 구조 조건으로 미리 등록하고, 대상 선택에 예측값이나 참조 심박 크기를 사용하지 않는다. 소표본 결과는 회복의 독립 실행 증거로 제시하고 전체 자료의 성능으로 확대 해석하지 않는다. [MCD-rPPG 논문](https://arxiv.org/abs/2508.17924) · [제공자 자료](https://huggingface.co/datasets/kyegorov/mcd_rppg)
 
 사전 등록 시점에는 후속 방식의 승격을 결정하지 않았다. 모델·영상·개별 기준 기록과 관측값은 Git 제외 자료로 관리한다.
+
+## 신호 추적 후보와 독립 실행 고정
+
+UBFC 개발 28명에서 현재 Method D의 ROI, POS, SQI 및 대역을 고정하고 창 길이와 ROI 조합을 별도 비교했다. 모든 후보는 매 5초에 같은 최근 10초 접촉 PPG 기준을 사용한다. 30~60초 구간의 일곱 끝점이 분석 대상이다. 10초 창은 30초 대조보다 공통 177쌍 BPM MAE가 **5.33 → 3.44**, 공통 148쌍 ΔBPM MAE가 **5.21 → 3.58 BPM**이었고, 예정 196창에서 유효 출력은 **182 → 185**였다. 10/15/20/30초, 스펙트럼 결합 및 두 영역 일치 조건을 비교했으며, 신호만 변경한 개발 실험에서 10초 창이 유일하게 사전 개선 기준을 충족했다. 공통 간섭을 넣은 합성 입력에서는 10초 창도 큰 오차를 남겼다. [재현 도구](../tools/compare_recovery_signal_candidates.m) · [운동 후 회복 연구](https://doi.org/10.3390/electronics15184221) · [ROI 스펙트럼 결합 연구](https://doi.org/10.1364/BOE.7.004874)
+
+독립 회복 비교 전에 [10초 후보·30초 대조와 검증 기준](../configs/recovery-evaluation-v2-d10.json)을 고정했다. MCD-rPPG의 파일명 순으로 처음 여섯 명에게서 `FullHDwebcam_after` 영상과 동일 카메라의 동기화 PPG만 사용한다. 접촉 PPG 표본과 영상의 순서·시간 규약을 검증하고 그 후 같은 끝점의 비교를 실행한다. 표본이 부족하면 미달 상태를 기록한다. 이 최초 소표본 비교는 독립 회복 동작을 확인하는 별도 실험이다.

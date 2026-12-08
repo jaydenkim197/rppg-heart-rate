@@ -1,0 +1,44 @@
+{
+  "revision": "recovery-v2-d10-holdout-2026-12-08",
+  "purpose": "bounded independent post-exercise validation of window length with frozen ROI and spectral settings",
+  "method_d_config": "configs/frozen-evaluation-v1.json",
+  "recovery_video_ends_s": [
+    30,
+    35,
+    40,
+    45,
+    50,
+    55,
+    60
+  ],
+  "candidate_window_s": 10,
+  "baseline_window_s": 30,
+  "reference_window_s": 10,
+  "delta_step_s": 5,
+  "holdout": {
+    "dataset": "kyegorov/mcd_rppg",
+    "dataset_revision": "bf59b3cd1414c2a510d83c3125f16bb87d469ebb",
+    "camera_file_tag": "FullHDwebcam",
+    "condition": "after",
+    "subjects": [
+      "1020",
+      "1024",
+      "1035",
+      "1091",
+      "1097",
+      "1099"
+    ]
+  },
+  "validation": {
+    "minimum_subjects_with_reference": 4,
+    "minimum_common_absolute_pairs": 24,
+    "minimum_common_delta_pairs": 18,
+    "minimum_valid_pct": 85,
+    "minimum_valid_reference_delta_pct": 70,
+    "maximum_mae_bpm": 15,
+    "maximum_delta_mae_bpm": 12,
+    "minimum_common_mae_gain_bpm": 1,
+    "minimum_common_delta_mae_gain_bpm": 1,
+    "allow_decreased_valid_coverage": false
+  }
+}
