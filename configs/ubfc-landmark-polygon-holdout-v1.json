@@ -1,0 +1,24 @@
+{
+  "revision": "ubfc-landmark-polygon-holdout-v1",
+  "candidate": "landmark_polygon",
+  "baseline": "frozen_D_roi_pos",
+  "frontend_source_commit": "b4f0743dc39e25817f1f698d09625fb1bfb4f58e",
+  "frontend_source_sha256": "0b412a5df5900798c653247b1a2abb4b094c246cf5a609f39d94be304530f0d9",
+  "frozen_method_source_commit": "2b0c96d5bff43f12ed14bc1803cc765d6bced063",
+  "frozen_method_config": "configs/frozen-evaluation-v1.json",
+  "frozen_method_config_sha256": "e8f1bc018796b7784e15cb54b1117bd0708cebebd01c41b8249264f94b4baf21",
+  "model_sha256": "64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff",
+  "python_packages": {"mediapipe": "0.10.32", "av": "16.1.0", "opencv-contrib-python": "5.1.0.95", "numpy": "2.4.6"},
+  "subjects": [
+    "subject4", "subject9", "subject12", "subject15", "subject18", "subject23", "subject26",
+    "subject31", "subject34", "subject37", "subject40", "subject43", "subject46", "subject49"
+  ],
+  "windows_s": [[0, 30], [0, 15], [15, 30]],
+  "extraction": "Full-frame CPU MediaPipe Face Landmarker v1 in VIDEO mode with num_faces=2 and default confidence. Use original decoded RGB, native PTS, existing convex masks, and explicit missing observations. No crop, resizing, task reset between endpoints, or model changes.",
+  "validation": "Apply the existing frozen UBFC v1 independent gates to the single frozen candidate and report the same-subject paired comparison against archived D. To recommend general use on UBFC-like input, paired BPM MAE, paired change MAE, whole-window valid rate, and trend pair coverage must each be at least as good as the archived D baseline.",
+  "paired_max_mae_increase_bpm": 0,
+  "paired_max_delta_mae_increase_bpm": 0,
+  "maximum_valid_rate_decrease_pct": 0,
+  "maximum_trend_coverage_decrease_pct": 0,
+  "scope": "This is a UBFC verification of the nonexercise configuration. It does not qualify exercise recovery, three-person identity continuity, or evaluate the 54 frozen field trials."
+}

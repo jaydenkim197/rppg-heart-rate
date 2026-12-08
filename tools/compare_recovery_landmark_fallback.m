@@ -19,6 +19,9 @@ names = strings(1,numel(design.ordered_candidates));
 for index = 1:numel(names)
     order = reshape(string(design.ordered_candidates{index}),1,[]);
     names(index) = join(order,"_then_");
+    if isfield(design,'maximum_preferred_change_bpm')
+        names(index) = names(index)+"_causal";
+    end
     combined = sortrows(colors(colors.method == order(1),fields),{'subject','end_s'});
     chosen = repmat("no_valid_estimate",height(combined),1);
     chosen(isfinite(combined.predicted_bpm)) = order(1);
