@@ -1,0 +1,18 @@
+{
+  "revision": "recovery-roi-color-interaction-v1",
+  "cohort": "configs/recovery-spectral-development-v1.json",
+  "color": "configs/recovery-color-development-v1.json",
+  "frontends": ["landmark_rectangle", "landmark_polygon"],
+  "projections": ["POS", "PBV"],
+  "durations_s": [10, 30],
+  "frontend": "MediaPipe Face Landmarker v1 full frame in VIDEO mode, rectangle and convex polygon from the same landmarks. Sample only original decoded RGB on verified native PTS and retain invalid rows.",
+  "endpoints_and_reference": "Seven fixed endpoints from 30 to 60 seconds. Same registered six development subjects, contact quality rules and trailing 10-second reference as previous experiments.",
+  "comparison": "Score all eight configurations against D30 and D10 with the unchanged eleven gates. Also compare rectangle and polygon on paired windows within each projection and duration.",
+  "promotion": "A qualifying candidate must pass every development gate against both baselines before any comparison on the untouched independent cohort.",
+  "pts_tolerance_s": 1e-8,
+  "sources": {
+    "landmarks": "https://arxiv.org/abs/1907.06724",
+    "pos": "https://doi.org/10.1109/TBME.2016.2609282",
+    "pbv": "https://doi.org/10.1088/0967-3334/35/9/1913"
+  }
+}
