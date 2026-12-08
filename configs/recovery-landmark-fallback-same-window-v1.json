@@ -1,0 +1,12 @@
+{
+  "revision": "recovery-landmark-fallback-same-window-v1",
+  "interaction_plan": "configs/recovery-roi-color-interaction-v1.json",
+  "ordered_candidates": [
+    ["landmark_polygon_PBV30", "D30", "D10"],
+    ["landmark_polygon_POS30", "D30", "D10"]
+  ],
+  "condition": "At each endpoint use the first valid estimate in the registered order, recording the source and component failure reasons. Same-window D30 may replace a missing 30-second landmark estimate before D10 is tried.",
+  "reason": "The D10-only fallback restored coverage but lost the change error improvement. Matching the 30-second temporal support whenever a valid established result exists may reduce filter length effects at source transitions.",
+  "promotion": "Require all eleven unchanged development gates against D30 and D10. If both candidates pass, maximize the minimum paired gain across both errors and both baselines, then use registration order.",
+  "independent_holdout_subjects": ["1180", "1181", "1213", "1217", "1234", "1259"]
+}
