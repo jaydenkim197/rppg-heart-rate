@@ -1,0 +1,13 @@
+{
+  "revision": "recovery-landmark-fallback-causal-v1",
+  "interaction_plan": "configs/recovery-roi-color-interaction-v1.json",
+  "ordered_candidates": [
+    ["landmark_polygon_PBV30", "D30", "D10"]
+  ],
+  "maximum_preferred_change_bpm": 12,
+  "endpoint_step_s": 5,
+  "condition": "Use same-window priority. When the leading valid estimate moves more than 12 BPM over the immediately preceding 5-second output, choose the first currently valid alternative within 12 BPM of that output. If no alternative qualifies, retain the leading current estimate. Reset after a missing output or subject boundary.",
+  "reason": "Test abrupt changes caused by switching independent estimators. Reuse the previously registered spectral development scale of 12 BPM per update. Outputs come exclusively from current estimates; the previous value may rank alternatives.",
+  "promotion": "Require all eleven unchanged development gates against both D30 and D10.",
+  "independent_holdout_subjects": ["1180", "1181", "1213", "1217", "1234", "1259"]
+}

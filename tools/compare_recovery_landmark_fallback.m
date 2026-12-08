@@ -2,7 +2,7 @@ function report = compare_recovery_landmark_fallback(design_name)
 %COMPARE_RECOVERY_LANDMARK_FALLBACK Score missing-window fallbacks on registered development data.
 arguments
     design_name (1,1) string {mustBeMember(design_name,["recovery-landmark-fallback", ...
-        "recovery-landmark-fallback-same-window"])} = "recovery-landmark-fallback"
+        "recovery-landmark-fallback-same-window","recovery-landmark-fallback-causal"])} = "recovery-landmark-fallback"
 end
 root = fileparts(fileparts(mfilename('fullpath')));
 design = jsondecode(fileread(fullfile(root,'configs',design_name+"-v1.json")));
@@ -23,6 +23,7 @@ for index = 1:numel(names)
     chosen = repmat("no_valid_estimate",height(combined),1);
     chosen(isfinite(combined.predicted_bpm)) = order(1);
     reasons = order(1)+"="+outcome(combined);
+    observed_bpm = combined.predicted_bpm;
     combined.method(:) = names(index);
     for source = order(2:end)
         fallback = sortrows(base(base.method == source,fields),{'subject','end_s'});
@@ -33,6 +34,10 @@ for index = 1:numel(names)
         combined.failure_reason(replacement) = fallback.failure_reason(replacement);
         chosen(replacement) = source;
         reasons = reasons+" | "+source+"="+outcome(fallback);
+        observed_bpm = [observed_bpm,fallback.predicted_bpm]; %#ok<AGROW>
+    end
+    if isfield(design,'maximum_preferred_change_bpm')
+        [combined,chosen] = prefer_observed_continuity(combined,chosen,observed_bpm,order,design);
     end
     chosen_table = table(combined.subject,combined.end_s,combined.method,chosen,reasons, ...
         'VariableNames',{'subject','end_s','method','selected_source','component_status'});
@@ -63,6 +68,24 @@ writetable(report.gates,fullfile(out,'gates.csv'));
 writetable(report.subject_metrics,fullfile(out,'subject_metrics.csv'));
 fprintf('Recovery fallback development winner: %s\n',report.selected);
 disp(report.metrics(:,{'method','comparison_baseline','valid_pct','common_mae_bpm','common_delta_mae_bpm'}));
+end
+
+function [combined,chosen] = prefer_observed_continuity(combined,chosen,observed,order,design)
+for row = 2:height(combined)
+    adjacent = combined.subject(row) == combined.subject(row-1) ...
+        && combined.end_s(row)-combined.end_s(row-1) == design.endpoint_step_s;
+    previous = combined.predicted_bpm(row-1);
+    leading = combined.predicted_bpm(row);
+    if ~adjacent || ~isfinite(previous) || ~isfinite(leading) ...
+            || abs(leading-previous) <= design.maximum_preferred_change_bpm
+        continue
+    end
+    preferred = find(abs(observed(row,:)-previous) <= design.maximum_preferred_change_bpm,1);
+    if ~isempty(preferred)
+        combined.predicted_bpm(row) = observed(row,preferred);
+        chosen(row) = order(preferred);
+    end
+end
 end
 
 function status = outcome(rows)
