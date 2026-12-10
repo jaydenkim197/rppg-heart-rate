@@ -2,6 +2,12 @@
 
 카메라나 저장된 RGB 영상에서 여러 얼굴을 찾고, 얼굴별 RGB 신호로 심박수를 추정합니다. 왼쪽에는 얼굴 박스와 ID·BPM, 오른쪽에는 같은 ID의 필터링된 파형과 신호 품질(SQI)을 표시합니다. 기본 심박 추정은 팀이 선정한 `rppg_auto.m`의 Method D를 사용합니다.
 
+## 실제 3인 실행 화면
+
+실제 단체 영상의 약 25초 시점에 세 사람을 따로 추적한 화면입니다. 참가자 영상과 개별 BPM 숫자를 가린 공개용 캡처입니다. 세 ID의 얼굴 박스·파형·신호 품질(SQI)을 화면에서 확인할 수 있습니다.
+
+![3인 rPPG Method D 실행 화면](assets/bonus-result-screen.png)
+
 ## 실행과 시연
 
 압축을 풀고 MATLAB의 Current Folder에서 `bonus` 폴더를 엽니다. Computer Vision Toolbox와 Image Processing Toolbox가 필요합니다. 아래에서 MP4 경로를 실제 영상 경로로 바꿉니다.
